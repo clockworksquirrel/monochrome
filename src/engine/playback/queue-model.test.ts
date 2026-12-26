@@ -245,3 +245,39 @@ describe('restore', () => {
         expect(loadPosition('a')).toBe(0);
     });
 });
+
+describe('replaceCurrent', () => {
+    test('replaces current without shuffle', () => {
+        const m = new QueueModel(seeded());
+        m.set([track('a'), track('b'), track('c')], 1);
+
+        expect(m.replaceCurrent(track('x'))).toBe(true);
+        expect(m.current?.track.id).toBe('x');
+        expect(ids(m)).toEqual(['a', 'x', 'c']);
+    });
+
+    test('replaces in both lists with shuffle on', () => {
+        const m = new QueueModel(seeded());
+        m.set([track('a'), track('b'), track('c')], 1);
+        m.toggleShuffle();
+        expect(m.current?.track.id).toBe('b');
+
+        expect(m.replaceCurrent(track('x'))).toBe(true);
+        const snapshot = m.snapshot();
+        const replaced = snapshot.queue.find((entry) => entry.track.id === 'x');
+        expect(replaced).toBeDefined();
+        expect(m.current).toBe(replaced);
+        expect(snapshot.queue.some((entry) => entry.track.id === 'b')).toBe(false);
+        expect(ids(m)).toContain('x');
+        expect(ids(m)).not.toContain('b');
+    });
+
+    test('returns false with no current entry', () => {
+        const m = new QueueModel(seeded());
+        m.set([track('a')], 0);
+        m.wipe();
+
+        expect(m.replaceCurrent(track('x'))).toBe(false);
+        expect(ids(m)).toEqual([]);
+    });
+});

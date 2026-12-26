@@ -21,6 +21,7 @@ import { loadPosition, saveQueue } from './persistence';
 import { Preloader } from './preload';
 import { QueueModel } from './queue-model';
 import { RecentlyPlayed } from './recommendations';
+import { findRematch, shouldRematch } from './rematch';
 import { SilenceTracker } from './silence';
 import { SleepTimer } from './sleep-timer';
 import { loadElement, refreshSession, resetElement, resolveStream, waitForCanPlay, type StreamInfo } from './stream';
@@ -352,10 +353,30 @@ export class PlayerCore {
         reportPlay(stream.rid, { ok: true, ms: Date.now() - started, lossless: stream.quality === 'LOSSLESS' });
     }
 
+    rematchTried = new Set<string>();
+
     reportUnavailable(track: Track | null, cause?: unknown, session: SessionProblem | null = null): void {
         if (!track) return;
         if (this.midPlayRecovery?.id === track.id && this.hooks.recover()) return;
         const now = Date.now();
+        if (shouldRematch(cause, session, getSetting(SETTINGS.localAiRematch), this.rematchTried, track.id)) {
+            if (this.rematchTried.size > 500) this.rematchTried.clear();
+            this.rematchTried.add(track.id);
+            this.error = i18n.t('engine.playback.rematching');
+            this.notify();
+            const sequence = this.sequence;
+            void findRematch(track).then((match) => {
+                if (this.track?.id !== track.id || this.sequence !== sequence) return;
+                if (!match || !this.queue.replaceCurrent(match)) {
+                    this.reportUnavailable(track, cause, session);
+                    return;
+                }
+                this.rematchTried.add(match.id);
+                this.persistQueue();
+                void this.playFromQueue(this.startPosition);
+            });
+            return;
+        }
         if (isDuplicateUnavailable(this.lastUnavailable, track.id, now)) return;
         this.lastUnavailable = { id: track.id, at: now };
         this.error =

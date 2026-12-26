@@ -420,6 +420,11 @@
             "description": "Play more from the same artist after the last song",
             "keywords": "autoplay auto play continue stop end of queue"
         },
+        "localAiRematch": {
+            "label": "Local AI rematch",
+            "description": "When a track is missing, find the same song in the catalog and play it instead. Runs on this device only (local model via Ollama if available, otherwise title/artist/length matching)",
+            "keywords": "ai rematch missing not found 404 replace match local ollama"
+        },
         "crossfade": {
             "label": "Crossfade",
             "description": "Overlap the end and start of tracks"

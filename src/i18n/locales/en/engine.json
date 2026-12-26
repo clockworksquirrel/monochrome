@@ -20,6 +20,7 @@
         "unavailableUntitled": "This track isn't available from any source right now.",
         "sessionFailed": "Couldn't verify your playback session. Try again in a moment.",
         "rateLimited": "Too many tracks too quickly. Try again in a few seconds.",
+        "rematching": "Track missing, finding a match...",
         "turnstile": "Quick check before playback"
     },
     "party": {

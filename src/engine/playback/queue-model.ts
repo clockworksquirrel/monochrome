@@ -133,6 +133,19 @@ export class QueueModel {
         return 'stop';
     }
 
+    replaceCurrent(track: Track): boolean {
+        const list = this.shuffle ? this.shuffled : this.queue;
+        const current = list[this.index];
+        if (!current) return false;
+        const entry = createEntry(track);
+        list[this.index] = entry;
+        if (this.shuffle) {
+            const originalIndex = this.queue.indexOf(current);
+            if (originalIndex !== -1) this.queue[originalIndex] = entry;
+        }
+        return true;
+    }
+
     move(from: number, to: number): void {
         const list = this.shuffle ? this.shuffled : this.queue;
         if (from < 0 || from >= list.length || to < 0 || to >= list.length) return;
