@@ -1,6 +1,7 @@
 import { delay, isAbortError } from '@/lib/async';
-import { isNewFormatId } from '@/engine/api/discover';
 import type { Track } from '@/engine/types';
+
+const isNewFormatId = (id: string): boolean => id.startsWith('x:');
 import { shuffle, type UserLibrary } from './personalize';
 
 export const SONG_RETRIES = 2;
