@@ -14,7 +14,7 @@ import type { Quality, Track } from '@/engine/types';
 import { i18n } from '@/i18n';
 import { volumeCurve } from '@/lib/volume';
 import { createEmitter } from './emitter';
-import { isDuplicateUnavailable, type MidPlayRecovery } from './failover';
+import { decideBusyRetry, isDuplicateUnavailable, type BusyRetry, type MidPlayRecovery } from './failover';
 import { setMediaMetadata, setMediaPlaybackState, setMediaPosition } from './media-session';
 import { nativeOutput } from './native';
 import { loadPosition, saveQueue } from './persistence';
@@ -354,11 +354,32 @@ export class PlayerCore {
     }
 
     rematchTried = new Set<string>();
+    busyRetry: BusyRetry | null = null;
 
     reportUnavailable(track: Track | null, cause?: unknown, session: SessionProblem | null = null): void {
         if (!track) return;
         if (this.midPlayRecovery?.id === track.id && this.hooks.recover()) return;
         const now = Date.now();
+        if (session === null && isRateLimit(cause)) {
+            const decision = decideBusyRetry(this.busyRetry, track.id, now);
+            this.busyRetry = decision.state;
+            if (decision.retry) {
+                this.error = i18n.t('engine.playback.serverBusy');
+                this.notify();
+                const sequence = this.sequence;
+                setTimeout(() => {
+                    if (this.track?.id === track.id && this.sequence === sequence) {
+                        void this.playFromQueue(this.startPosition);
+                    }
+                }, decision.delayMs);
+                return;
+            }
+            this.lastUnavailable = { id: track.id, at: now };
+            this.error = i18n.t('engine.playback.serverBusyGiveUp');
+            this.notify();
+            this.events.emit('unavailable', track, this.error, cause);
+            return;
+        }
         if (shouldRematch(cause, session, getSetting(SETTINGS.localAiRematch), this.rematchTried, track.id)) {
             if (this.rematchTried.size > 500) this.rematchTried.clear();
             this.rematchTried.add(track.id);

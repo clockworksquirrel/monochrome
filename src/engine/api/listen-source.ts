@@ -11,6 +11,7 @@ const MAX_ATTEMPTS = 3;
 const RATE_LIMIT_WAITS = 6;
 const NETWORK_RETRIES = 2;
 
+export const PLAY_SPACING_MS = 300;
 export const PLAY_ROOT = `${API_ROOT}/v2/play`;
 const REPORT_ROOT = `${API_ROOT}/v2/report`;
 
@@ -58,6 +59,66 @@ const backoffMs = (step: number): number => Math.min(4000, 750 * step);
 const rateLimitMs = (response: Response, step: number): number =>
     Math.max(retryAfterMs(response), Math.min(8000, 500 * 2 ** step) * (0.75 + Math.random() * 0.5));
 
+let nextPlayStart = 0;
+let cooldownUntil = 0;
+let playGate: Promise<void> = Promise.resolve();
+
+const abortReason = (signal: AbortSignal): unknown => signal.reason ?? new DOMException('Aborted', 'AbortError');
+
+const awaitGate = (promise: Promise<void>, signal?: AbortSignal): Promise<void> => {
+    if (!signal) return promise;
+    if (signal.aborted) return Promise.reject(abortReason(signal));
+    const active = signal;
+    return new Promise<void>((resolve, reject) => {
+        const onAbort = (): void => reject(abortReason(active));
+        active.addEventListener('abort', onAbort, { once: true });
+        promise.then(
+            () => {
+                active.removeEventListener('abort', onAbort);
+                resolve();
+            },
+            (error) => {
+                active.removeEventListener('abort', onAbort);
+                reject(error);
+            }
+        );
+    });
+};
+
+const waitForPlaySlot = (signal?: AbortSignal): Promise<void> => {
+    const previous = playGate;
+    let release!: () => void;
+    playGate = new Promise<void>((resolve) => {
+        release = resolve;
+    });
+    return (async () => {
+        try {
+            await awaitGate(previous, signal);
+            for (;;) {
+                if (signal && signal.aborted) throw abortReason(signal);
+                const now = Date.now();
+                const startAt = Math.max(now, nextPlayStart, cooldownUntil);
+                if (startAt > now) {
+                    await delay(Math.ceil(startAt - now), signal);
+                    continue;
+                }
+                nextPlayStart = now + PLAY_SPACING_MS;
+                return;
+            }
+        } finally {
+            release();
+        }
+    })();
+};
+
+export const playCooldownRemaining = (): number => Math.max(0, cooldownUntil - Date.now());
+
+export const resetPlayThrottle = (): void => {
+    nextPlayStart = 0;
+    cooldownUntil = 0;
+    playGate = Promise.resolve();
+};
+
 const renewSession = async (url: string): Promise<void> => {
     if (withPlaybackSession(url) === url) clearPlaybackSession();
     await ensurePlaybackSession(true);
@@ -83,6 +144,7 @@ export const requestPlay = async (
     for (;;) {
         let response: Response;
         try {
+            await waitForPlaySlot(signal);
             response = await fetch(withPlaybackSession(sourceUrl), {
                 cache: 'no-store',
                 ...(signal ? { signal } : {}),
@@ -111,8 +173,11 @@ export const requestPlay = async (
             };
         }
         if (response.status === 404) throw new NoSourceError();
-        if (response.status === 429 && waits < RATE_LIMIT_WAITS) {
-            await delay(rateLimitMs(response, waits), signal);
+        if (response.status === 429) {
+            const wait = rateLimitMs(response, waits);
+            cooldownUntil = Math.max(cooldownUntil, Date.now() + Math.ceil(wait));
+            if (waits >= RATE_LIMIT_WAITS) throw new NoSourceError('Play failed: 429');
+            await delay(wait, signal);
             waits += 1;
             continue;
         }
