@@ -1,13 +1,15 @@
 import { Radio, RotateCw } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { recommendedAlbums, recommendedTracks, similarArtists } from '@/engine/api/discover';
+import { playCooldownRemaining } from '@/engine/api/listen-source';
 import { refineRecommendations } from '@/engine/listening/smart';
 import { filterAlbums, filterArtists, filterTracks } from '@/engine/storage/content-blocking';
 import type { Track } from '@/engine/types';
 import {
     CardShelf,
     ConnectedTrackList,
+    invalidateQuery,
     renderAlbum,
     renderArtist,
     SectionError,
@@ -19,6 +21,7 @@ import { useSetting } from '@/stores/settings';
 import { Button, EmptyState, IconButton, Section, TrackListSkeleton } from '@/ui';
 import { JumpBackIn } from './JumpBackIn';
 import { homeSeeds, unfollowedArtists, unknownTracks, unownedAlbums } from './personalize';
+import { loadRecommendedSongs } from './recommendSongs';
 import { loadUserLibrary } from './useUserLibrary';
 
 function Refresh({ onClick }: { onClick: () => void }) {
@@ -59,11 +62,26 @@ function SongsBody({ songs, contextKey }: { songs: QueryResult<Track[]>; context
 function RecommendedSongs() {
     const { t } = useTranslation();
     const { nonce, refresh } = useRefreshable();
-    const songs = useQuery(`home-songs:${nonce}`, async () => {
+    const queryKey = `home-songs:${nonce}`;
+    const songs = useQuery(queryKey, async (signal) => {
         const library = await loadUserLibrary();
-        const tracks = await recommendedTracks(homeSeeds(library), { limit: 20, skipCache: nonce > 0 });
-        return filterTracks(refineRecommendations(unknownTracks(tracks, library)));
+        return loadRecommendedSongs(library, homeSeeds(library), nonce > 0, {
+            fetchTracks: recommendedTracks,
+            finish: (tracks) => filterTracks(refineRecommendations(unknownTracks(tracks, library))),
+            busy: () => playCooldownRemaining() > 0,
+            signal,
+        });
     });
+    const lastEmpty = useRef(false);
+    useEffect(() => {
+        if (songs.data !== undefined) lastEmpty.current = songs.data.length === 0;
+    }, [songs.data]);
+    useEffect(
+        () => () => {
+            if (lastEmpty.current) invalidateQuery(queryKey);
+        },
+        [queryKey]
+    );
     return (
         <Section
             title={t('catalog.home.recommendedSongs')}
@@ -81,7 +99,7 @@ function RecommendedSongs() {
                 </>
             }
         >
-            <SongsBody songs={songs} contextKey={`home-songs:${nonce}`} />
+            <SongsBody songs={songs} contextKey={queryKey} />
         </Section>
     );
 }
