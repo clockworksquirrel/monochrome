@@ -524,8 +524,8 @@ export class PlayerCore {
                 loadElement(this.active, stream.url);
                 this.applyEffects();
                 if (!stream.listenId && !(await waitForCanPlay(this.active))) return;
-                if (!valid()) return;
                 if (startTime > 0) this.active.currentTime = startTime;
+                if (!valid()) return;
                 if (!(await this.safePlay())) return;
                 if (!valid()) return;
             }

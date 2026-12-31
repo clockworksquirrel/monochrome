@@ -7,12 +7,13 @@ import { i18n } from '@/i18n';
 import { PlayerCore } from './core';
 import { Player } from './player';
 import { findRematch } from './rematch';
-import { resolveStream, type StreamInfo } from './stream';
+import { resolveStream, waitForCanPlay, type StreamInfo } from './stream';
 
 vi.mock('./stream', async (original) => ({
     ...(await original<typeof import('./stream')>()),
     resolveStream: vi.fn(),
     loadElement: vi.fn(),
+    waitForCanPlay: vi.fn(),
 }));
 vi.mock('./rematch', async (original) => ({
     ...(await original<typeof import('./rematch')>()),
@@ -68,6 +69,7 @@ describe('recovery invalidation and busy retry', () => {
         vi.spyOn(Math, 'random').mockReturnValue(0);
         vi.mocked(resolveStream).mockReset();
         vi.mocked(findRematch).mockReset();
+        vi.mocked(waitForCanPlay).mockReset();
         core = new PlayerCore();
         prepareCore(core);
         core.queue.set([track('a')], 0);
@@ -129,6 +131,25 @@ describe('recovery invalidation and busy retry', () => {
 
         await vi.advanceTimersByTimeAsync(4000);
         expect(resolveStream).toHaveBeenCalledTimes(1);
+    });
+
+    test('keeps the start position when paused while waiting for the stream', async () => {
+        let finishWait!: (ready: boolean) => void;
+        const waiting = new Promise<boolean>((done) => {
+            finishWait = done;
+        });
+        vi.mocked(resolveStream).mockResolvedValue({ ...stream('a'), listenId: null });
+        vi.mocked(waitForCanPlay).mockReturnValue(waiting);
+
+        const playing = core.playFromQueue(30);
+        await Promise.resolve();
+        await Promise.resolve();
+        core.invalidateRecovery();
+        finishWait(true);
+        await playing;
+
+        expect(core.active.currentTime).toBe(30);
+        expect(core.loading).toBe(false);
     });
 
     test('pause cancels a pending rematch and frees the track for a later attempt', async () => {
