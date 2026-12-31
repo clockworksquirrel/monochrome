@@ -206,4 +206,45 @@ describe('loadRecommendedSongs', () => {
         expect(wait).toHaveBeenCalledTimes(1);
         expect(wait.mock.calls[0]?.[0]).toBe(SONG_RETRY_GAP_MS);
     });
+
+    test('leaves initial seeds beyond the submitted six eligible for the retry', async () => {
+        const initial = Array.from({ length: 8 }, (_, index) => track(`x:first-${index}`, `Artist first-${index}`));
+        const result = track('x:result', 'Result');
+        const fetchTracks = vi.fn<SongDeps['fetchTracks']>(async () => []);
+        fetchTracks.mockResolvedValueOnce([]).mockResolvedValueOnce([result]);
+        const wait = vi.fn<NonNullable<SongDeps['wait']>>(async () => undefined);
+
+        const songs = await loadRecommendedSongs(library({ favoriteTracks: initial }), initial, false, {
+            fetchTracks,
+            finish,
+            wait,
+            random: () => 0.999,
+        });
+
+        expect(songs).toEqual([result]);
+        expect(fetchTracks).toHaveBeenCalledTimes(2);
+        const retrySeeds = fetchTracks.mock.calls[1]?.[0] ?? [];
+        expect(retrySeeds.map((seed) => seed.id)).toEqual(['x:first-6', 'x:first-7']);
+    });
+
+    test('leaves retry seeds beyond the submitted six for the next retry', async () => {
+        const fresh = Array.from({ length: 8 }, (_, index) => track(`x:fresh-${index}`, `Artist fresh-${index}`));
+        const fetchTracks = vi.fn<SongDeps['fetchTracks']>(async () => []);
+        const wait = vi.fn<NonNullable<SongDeps['wait']>>(async () => undefined);
+
+        const songs = await loadRecommendedSongs(library({ favoriteTracks: fresh }), [track('x:seed')], false, {
+            fetchTracks,
+            finish,
+            wait,
+            random: () => 0.999,
+        });
+
+        expect(songs).toEqual([]);
+        expect(fetchTracks).toHaveBeenCalledTimes(3);
+        const firstRetry = fetchTracks.mock.calls[1]?.[0] ?? [];
+        const secondRetry = fetchTracks.mock.calls[2]?.[0] ?? [];
+        expect(firstRetry.map((seed) => seed.id)).toEqual(fresh.map((seed) => seed.id));
+        expect(secondRetry.map((seed) => seed.id)).toEqual(['x:fresh-6', 'x:fresh-7']);
+        expect(wait).toHaveBeenCalledTimes(2);
+    });
 });

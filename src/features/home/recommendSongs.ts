@@ -1,5 +1,6 @@
-import { delay, isAbortError } from '@/lib/async';
+import { RECOMMENDED_SEED_LIMIT, submittedSeeds } from '@/engine/api/discover';
 import type { Track } from '@/engine/types';
+import { delay, isAbortError } from '@/lib/async';
 
 const isNewFormatId = (id: string): boolean => id.startsWith('x:');
 import { shuffle, type UserLibrary } from './personalize';
@@ -32,6 +33,10 @@ export const freshNewFormatSeeds = (library: UserLibrary, used: ReadonlySet<stri
     return shuffle(pool, random).slice(0, 50);
 };
 
+const markSubmitted = (seeds: readonly Track[], used: Set<string>): void => {
+    for (const seed of submittedSeeds(seeds, RECOMMENDED_SEED_LIMIT)) used.add(seed.id);
+};
+
 export const loadRecommendedSongs = async (
     library: UserLibrary,
     firstSeeds: readonly Track[],
@@ -44,7 +49,8 @@ export const loadRecommendedSongs = async (
     const first = finish(await fetchTracks(firstSeeds, { limit: 20, skipCache }));
     if (first.length) return first;
 
-    const used = new Set<string>(firstSeeds.map((seed) => seed.id));
+    const used = new Set<string>();
+    markSubmitted(firstSeeds, used);
     for (let attempt = 0; attempt < SONG_RETRIES; attempt++) {
         throwIfAborted(signal);
         if (busy?.()) return [];
@@ -53,7 +59,7 @@ export const loadRecommendedSongs = async (
 
         const seeds = freshNewFormatSeeds(library, used, random);
         if (!seeds.length) return [];
-        for (const seed of seeds) used.add(seed.id);
+        markSubmitted(seeds, used);
 
         try {
             const result = finish(await fetchTracks(seeds, { limit: 20, skipCache: true }));

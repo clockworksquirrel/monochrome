@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { Track } from '@/engine/types';
 import { NoSourceError } from '@/engine/api/errors';
+import { blockTrack, clearAllBlocked } from '@/engine/storage/content-blocking';
 import {
     cosine,
     describeTrack,
@@ -50,6 +51,7 @@ const response = (data: unknown, ok = true): Response => ({ ok, json: async () =
 
 afterEach(() => {
     vi.unstubAllGlobals();
+    clearAllBlocked();
 });
 
 describe('describeTrack', () => {
@@ -134,6 +136,58 @@ describe('pickRematch', () => {
         const second = make('c2');
 
         expect(pickRematch(target, [first, second], null)).toBe(first);
+    });
+});
+
+describe('pickRematch editions and blocking', () => {
+    test('rejects a candidate whose separate version marks another edition', () => {
+        const target = make('target');
+        const instrumental = make('c1', { version: 'Instrumental' });
+
+        expect(pickRematch(target, [instrumental])).toBeNull();
+    });
+
+    test('keeps a candidate with the matching separate version', () => {
+        const target = make('target', { version: 'Live' });
+        const live = make('c1', { version: 'Live' });
+
+        expect(pickRematch(target, [live])).toBe(live);
+    });
+
+    test('rejects a studio candidate for a versioned target', () => {
+        const target = make('target', { version: 'Live' });
+        const studio = make('c1');
+        const live = make('c2', { version: 'Live' });
+
+        expect(pickRematch(target, [studio])).toBeNull();
+        expect(pickRematch(target, [studio, live])).toBe(live);
+    });
+
+    test('accepts a matching edition expressed in the title instead of version', () => {
+        const target = make('target', { version: 'Live' });
+        const titled = make('c1', { title: 'Song A (Live)' });
+
+        expect(pickRematch(target, [titled])).toBe(titled);
+    });
+
+    test('rejects an incompatible edition even when the ISRC matches', () => {
+        const target = make('target', { isrc: 'US-ABC-123' });
+        const instrumental = make('c1', { version: 'Instrumental', isrc: 'us-abc-123' });
+
+        expect(pickRematch(target, [instrumental])).toBeNull();
+    });
+
+    test('skips blocked tracks and blocked album metadata before ranking', () => {
+        const target = make('target');
+        const blockedTrack = make('c1');
+        const blockedAlbum = make('c2', {
+            album: { id: 'blocked-album', title: 'Album', cover: null, releaseDate: null, label: 'Global Records', copyright: null },
+        });
+        const allowed = make('c3');
+        blockTrack(blockedTrack);
+
+        expect(pickRematch(target, [blockedTrack, blockedAlbum, allowed])).toBe(allowed);
+        expect(pickRematch(target, [blockedTrack, blockedAlbum])).toBeNull();
     });
 });
 
@@ -260,6 +314,35 @@ describe('findRematch', () => {
 
         await expect(findRematch(target, { search, similarity })).resolves.toBe(exact);
         expect(similarity).toHaveBeenCalledTimes(1);
+    });
+
+    test('filters blocked candidates before viability and similarity', async () => {
+        const target = make('target');
+        const blocked = make('c1');
+        const allowed = make('c2');
+        blockTrack(blocked);
+        const search = vi.fn(async () => [blocked, allowed]);
+        const similarity = vi.fn(async () => [0.9, 0.1]);
+
+        await expect(findRematch(target, { search, similarity })).resolves.toBe(allowed);
+        expect(similarity).not.toHaveBeenCalled();
+    });
+
+    test('returns null when the only viable candidate is blocked', async () => {
+        const target = make('target');
+        const blocked = make('c1');
+        blockTrack(blocked);
+
+        await expect(findRematch(target, { search: async () => [blocked] })).resolves.toBeNull();
+    });
+
+    test('returns null without similarity when the only matching candidate is another edition', async () => {
+        const target = make('target');
+        const instrumental = make('c1', { version: 'Instrumental' });
+        const similarity = vi.fn(async () => [1]);
+
+        await expect(findRematch(target, { search: async () => [instrumental], similarity })).resolves.toBeNull();
+        expect(similarity).not.toHaveBeenCalled();
     });
 });
 

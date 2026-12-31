@@ -17,7 +17,7 @@ describe('decideBusyRetry', () => {
         expect(decideBusyRetry(null, TRACK, 10_000, () => 1).delayMs).toBe(8000);
     });
 
-    test('does not retry the same track again within 60_000 ms', () => {
+    test('does not retry the same track again after the first retry', () => {
         const now = 10_000;
         const first = decideBusyRetry(null, TRACK, now, () => 0);
         const again = decideBusyRetry(first.state, TRACK, now + 60_000, () => 0);
@@ -25,13 +25,13 @@ describe('decideBusyRetry', () => {
         expect(again.delayMs).toBe(0);
     });
 
-    test('retries the same track again after 60_001 ms', () => {
+    test('keeps the retry spent past 60_000 ms while the attempt is uninterrupted', () => {
         const now = 10_000;
         const first = decideBusyRetry(null, TRACK, now, () => 0);
-        const later = decideBusyRetry(first.state, TRACK, now + 60_001, () => 0);
-        expect(later.retry).toBe(true);
-        expect(later.delayMs).toBe(4000);
-        expect(later.state).toEqual({ id: TRACK, count: 1, at: now + 60_001 });
+        const later = decideBusyRetry(first.state, TRACK, now + 600_000, () => 0);
+        expect(later.retry).toBe(false);
+        expect(later.delayMs).toBe(0);
+        expect(later.state).toEqual(first.state);
     });
 
     test('retries a different track immediately', () => {

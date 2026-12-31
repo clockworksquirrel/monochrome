@@ -64,6 +64,7 @@ interface PlayerHooks {
 interface PlayOptions {
     gesture?: boolean;
     prepared?: PreparedPlayback;
+    busyRetry?: boolean;
 }
 
 const GTK_MIN_RAW_SPEED = 0.8;
@@ -95,6 +96,7 @@ export class PlayerCore {
     readonly sleep = new SleepTimer({
         onFade: () => this.applyVolume(),
         onExpire: () => {
+            this.invalidateRecovery();
             this.active.pause();
             this.hooks.sleepExpired();
         },
@@ -365,6 +367,15 @@ export class PlayerCore {
 
     rematchTried = new Set<string>();
     busyRetry: BusyRetry | null = null;
+    private recoveryToken = 0;
+    private pendingRematch: string | null = null;
+
+    invalidateRecovery(): void {
+        this.recoveryToken++;
+        this.busyRetry = null;
+        if (this.pendingRematch) this.rematchTried.delete(this.pendingRematch);
+        this.pendingRematch = null;
+    }
 
     reportUnavailable(track: Track | null, cause?: unknown, session: SessionProblem | null = null): boolean {
         if (!track) return false;
@@ -377,9 +388,10 @@ export class PlayerCore {
                 this.error = i18n.t('engine.playback.serverBusy');
                 this.notify();
                 const sequence = this.sequence;
+                const token = this.recoveryToken;
                 setTimeout(() => {
-                    if (this.track?.id === track.id && this.sequence === sequence) {
-                        void this.playFromQueue(this.startPosition);
+                    if (this.recoveryToken === token && this.track?.id === track.id && this.sequence === sequence) {
+                        void this.playFromQueue(this.startPosition, { busyRetry: true });
                     }
                 }, decision.delayMs);
                 return true;
@@ -396,8 +408,11 @@ export class PlayerCore {
             this.error = i18n.t('engine.playback.rematching');
             this.notify();
             const sequence = this.sequence;
+            const token = this.recoveryToken;
+            this.pendingRematch = track.id;
             void findRematch(track).then((match) => {
-                if (this.track?.id !== track.id || this.sequence !== sequence) return;
+                if (this.recoveryToken !== token || this.track?.id !== track.id || this.sequence !== sequence) return;
+                this.pendingRematch = null;
                 if (!match || !this.queue.replaceCurrent(match)) {
                     const retrying = this.reportUnavailable(track, cause, session);
                     if (!retrying && !this.active.error && !isRefusal(cause)) this.skipUnavailable(track);
@@ -448,11 +463,16 @@ export class PlayerCore {
         return { element, stream };
     }
 
-    async playFromQueue(startTime = 0, { gesture = false, prepared: given }: PlayOptions = {}): Promise<void> {
+    async playFromQueue(
+        startTime = 0,
+        { gesture = false, prepared: given, busyRetry = false }: PlayOptions = {}
+    ): Promise<void> {
         this.resumePosition = 0;
         this.startPosition = startTime;
         this.staleStream = false;
         const sequence = ++this.sequence;
+        const token = this.recoveryToken;
+        if (!busyRetry) this.busyRetry = null;
         const track = this.queue.current?.track;
         if (!track) return;
         if (!this.isPlayable(track)) return this.hooks.playNext();
@@ -476,6 +496,7 @@ export class PlayerCore {
         setMediaMetadata(track);
         setMediaPlaybackState(!this.active.paused);
         const current = () => this.sequence === sequence;
+        const valid = () => this.sequence === sequence && this.recoveryToken === token;
         try {
             if (!prepared && gesture && this.preloader.startImmediately(track, startTime, sequence)) return;
             const pending = this.listenRetry?.id === track.id ? this.listenRetry : null;
@@ -487,7 +508,7 @@ export class PlayerCore {
                 (cached
                     ? refreshSession(cached)
                     : await resolveStream(track, this.quality, { attempt: retry, failed: pending?.failed ?? null }));
-            if (!current()) return;
+            if (!valid()) return;
             this.stream = stream;
             this.crossfading = false;
             this.crossfadeUnavailable = false;
@@ -497,20 +518,23 @@ export class PlayerCore {
             if (prepared) {
                 this.applyEffects();
                 if (this.active.paused && !(await this.safePlay())) return;
+                if (!valid()) return;
                 this.notify();
             } else {
                 loadElement(this.active, stream.url);
                 this.applyEffects();
                 if (!stream.listenId && !(await waitForCanPlay(this.active))) return;
-                if (!current()) return;
+                if (!valid()) return;
                 if (startTime > 0) this.active.currentTime = startTime;
                 if (!(await this.safePlay())) return;
+                if (!valid()) return;
             }
             this.skips = 0;
+            this.busyRetry = null;
             this.reportStarted(stream, started);
             this.preloader.request();
         } catch (error) {
-            if (!current()) return;
+            if (!valid()) return;
             if (isAutoplayRejection(error)) {
                 this.autoplayBlocked = true;
                 return;

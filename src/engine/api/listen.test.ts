@@ -6,6 +6,7 @@ import { requestPlay } from './listen-source';
 import { searchTracks } from './search';
 import { setSetting } from '@/engine/storage/settings';
 import { SETTINGS } from '@/engine/storage/settings-schema';
+import { blockTrack } from '@/engine/storage/content-blocking';
 
 vi.mock('./search', async (original) => ({
     ...(await original<typeof import('./search')>()),
@@ -165,5 +166,17 @@ describe('prepareListen with Local AI rematch', () => {
         expect(await prepareListen(song('x:oa'), 'LOSSLESS')).toMatchObject({ listenId: 'x:ob' });
         expect(asked()).toEqual(['x:oa', 'x:ob']);
         expect(searchTracks).toHaveBeenCalledTimes(1);
+    });
+
+    test('skips a blocked Local AI candidate before playing it', async () => {
+        setSetting(SETTINGS.localAiRematch, true);
+        vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('no ollama'));
+        const blocked = song('x:bl');
+        blockTrack(blocked);
+        serve('x:al');
+        vi.mocked(searchTracks).mockResolvedValue([blocked, song('x:al')]);
+
+        expect(await prepareListen(song('x:orig'), 'LOSSLESS')).toMatchObject({ listenId: 'x:al' });
+        expect(asked()).toEqual(['x:orig', 'x:al']);
     });
 });

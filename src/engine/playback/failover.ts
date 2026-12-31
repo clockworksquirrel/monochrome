@@ -5,7 +5,6 @@ export const SESSION_RENEW_INTERVAL_MS = 60_000;
 export const UNAVAILABLE_DEDUPE_MS = 30_000;
 export const STALL_TIMEOUT_MS = 12_000;
 export const MAX_SKIPS_IN_A_ROW = 5;
-export const BUSY_RETRY_WINDOW_MS = 60_000;
 
 export interface MidPlayRecovery {
     id: string;
@@ -46,7 +45,7 @@ export const decideBusyRetry = (
     now: number,
     random: () => number = Math.random
 ): { retry: boolean; state: BusyRetry | null; delayMs: number } => {
-    if (state && state.id === trackId && now - state.at <= BUSY_RETRY_WINDOW_MS && state.count >= 1) {
+    if (state && state.id === trackId && state.count >= 1) {
         return { retry: false, state, delayMs: 0 };
     }
     const delayMs = 4000 + Math.round(4000 * random());

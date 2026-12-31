@@ -3,7 +3,10 @@ import { scoreTrackCandidate } from '@/engine/api/normalize';
 import { searchTracks } from '@/engine/api/search';
 import type { SessionProblem } from '@/engine/api/session';
 import { isRateLimit } from '@/engine/api/source-choice';
+import { shouldHideTrack } from '@/engine/storage/content-blocking';
 import type { Track } from '@/engine/types';
+import { getTrackTitle } from '@/lib/track';
+import { hasUnwantedVersion } from '@/lib/track-version';
 
 export const REMATCH_MIN_SCORE = 140;
 export const REMATCH_SEARCH_LIMIT = 10;
@@ -86,14 +89,31 @@ export const localSimilarity: Similarity = async (
     }
 };
 
+const editionTitle = (track: Track): string => getTrackTitle(track, { fallback: track.title });
+
+const sameEdition = (track: Track, candidate: Track): boolean => {
+    const targetTitle = editionTitle(track);
+    const candidateTitle = editionTitle(candidate);
+    if (hasUnwantedVersion(candidateTitle, targetTitle) || hasUnwantedVersion(targetTitle, candidateTitle)) return false;
+    const targetVersion = (track.version ?? '').trim().toLowerCase();
+    const candidateVersion = (candidate.version ?? '').trim().toLowerCase();
+    if (targetVersion && candidateVersion) return targetVersion === candidateVersion;
+    if (targetVersion) return candidateTitle.toLowerCase().includes(targetVersion);
+    if (candidateVersion) return targetTitle.toLowerCase().includes(candidateVersion);
+    return true;
+};
+
 const scoreCandidate = (track: Track, candidate: Track): number =>
-    scoreTrackCandidate(candidate, {
-        title: track.title,
-        artist: track.artist.name,
-        isrc: track.isrc,
-        duration: track.duration,
-        explicit: track.explicit,
-    });
+    scoreTrackCandidate(
+        { ...candidate, title: editionTitle(candidate) },
+        {
+            title: editionTitle(track),
+            artist: track.artist.name,
+            isrc: track.isrc,
+            duration: track.duration,
+            explicit: track.explicit,
+        }
+    );
 
 export const pickRematch = (
     track: Track,
@@ -103,7 +123,8 @@ export const pickRematch = (
     let best: { track: Track; score: number; similarity: number } | null = null;
     for (let i = 0; i < candidates.length; i++) {
         const candidate = candidates[i];
-        if (!candidate || candidate.id === track.id || candidate.unavailable) continue;
+        if (!candidate || candidate.id === track.id || candidate.unavailable || shouldHideTrack(candidate)) continue;
+        if (!sameEdition(track, candidate)) continue;
         const score = scoreCandidate(track, candidate);
         if (score < REMATCH_MIN_SCORE) continue;
         const similarityScore = similarity?.[i] ?? -1;
@@ -132,9 +153,11 @@ export const findRematch = async (track: Track, deps: RematchDeps = {}): Promise
     } catch {
         return null;
     }
+    candidates = candidates.filter((candidate) => !shouldHideTrack(candidate));
     let viable = 0;
     for (const candidate of candidates) {
         if (candidate.id === track.id || candidate.unavailable) continue;
+        if (!sameEdition(track, candidate)) continue;
         if (scoreCandidate(track, candidate) >= REMATCH_MIN_SCORE) viable++;
     }
     if (viable === 0) return null;
