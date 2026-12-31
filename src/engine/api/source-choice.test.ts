@@ -5,7 +5,7 @@ import { Preloader } from '@/engine/playback/preload';
 import type { StreamInfo } from '@/engine/playback/stream';
 import type { Track } from '@/engine/types';
 import { prepareListen } from './listen';
-import { playUrl } from './listen-source';
+import { playUrl, resetPlayThrottle } from './listen-source';
 import {
     activeSource,
     chosenSource,
@@ -68,6 +68,7 @@ beforeEach(() => {
 
 afterEach(() => {
     vi.restoreAllMocks();
+    resetPlayThrottle();
     vi.useRealTimers();
 });
 

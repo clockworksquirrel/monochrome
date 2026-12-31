@@ -13,6 +13,12 @@ export interface MidPlayRecovery {
     at: number;
 }
 
+export interface BusyRetry {
+    id: string;
+    count: number;
+    at: number;
+}
+
 type RecoveryDecision =
     { retry: false; state: MidPlayRecovery | null } | { retry: true; state: MidPlayRecovery; delayMs: number };
 
@@ -31,6 +37,19 @@ export const decideMidPlayRecovery = (
     const count = rec.count + 1;
     const next = { id: trackId, count, pos: position >= 1 ? position : rec.pos, at: now };
     return { retry: true, state: next, delayMs: 750 * 2 ** (count - 1) };
+};
+
+export const decideBusyRetry = (
+    state: BusyRetry | null,
+    trackId: string,
+    now: number,
+    random: () => number = Math.random
+): { retry: boolean; state: BusyRetry | null; delayMs: number } => {
+    if (state && state.id === trackId && state.count >= 1) {
+        return { retry: false, state, delayMs: 0 };
+    }
+    const delayMs = 4000 + Math.round(4000 * random());
+    return { retry: true, state: { id: trackId, count: 1, at: now }, delayMs };
 };
 
 export const nextListenAttempt = (failedAttempt: number | null): number | null => {

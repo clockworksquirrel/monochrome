@@ -1,5 +1,8 @@
 import type { ListenDescriptor, Quality, Track } from '../types';
+import { findRematch } from '../playback/rematch';
 import { shouldHideTrack } from '../storage/content-blocking';
+import { getSetting } from '../storage/settings';
+import { SETTINGS } from '../storage/settings-schema';
 import { matchCatalogTrack, withLabels } from './catalog';
 import { ContentBlockedError, NoSourceError } from './errors';
 import type { RequestOptions } from './http';
@@ -45,17 +48,44 @@ const otherCopies = new Map<string, string>();
 
 const isMissing = (error: unknown): boolean => error instanceof NoSourceError && error.missing;
 
-const requestOtherCopy = async (
+interface LocalAiCopyResult {
+    descriptor: ListenDescriptor | null;
+    missingId?: string;
+}
+
+const requestLocalAiCopy = async (
     track: Track,
     id: string,
     quality: Quality,
     options: ListenOptions
+): Promise<LocalAiCopyResult> => {
+    const candidate = await findRematch(track, options.signal ? { signal: options.signal } : {}).catch(() => null);
+    options.signal?.throwIfAborted();
+    if (!candidate) return { descriptor: null };
+    const rematchId = catalogId(candidate.id, candidate) ?? candidate.id;
+    if (rematchId === id) return { descriptor: null };
+    try {
+        const descriptor = await requestPlay(rematchId, quality, options);
+        otherCopies.set(id, rematchId);
+        return { descriptor };
+    } catch (error) {
+        if (!isMissing(error)) throw error;
+        return { descriptor: null, missingId: rematchId };
+    }
+};
+
+const requestOtherCopy = async (
+    track: Track,
+    id: string,
+    quality: Quality,
+    options: ListenOptions,
+    skip?: string
 ): Promise<ListenDescriptor | null> => {
     const copies = await findOtherCopies(track, options.signal ? { signal: options.signal } : {}).catch(() => []);
     options.signal?.throwIfAborted();
     for (const copy of copies) {
         const otherId = catalogId(copy.id, copy) ?? copy.id;
-        if (otherId === id) continue;
+        if (otherId === id || otherId === skip) continue;
         try {
             const descriptor = await requestPlay(otherId, quality, options);
             otherCopies.set(id, otherId);
@@ -94,8 +124,16 @@ export const prepareListen = async (
             return await requestPlay(id, quality, options);
         }
     } catch (error) {
-        const descriptor = isMissing(error) ? await requestOtherCopy(track, id, quality, options) : null;
-        if (descriptor) return descriptor;
+        if (isMissing(error)) {
+            let skip: string | undefined;
+            if (getSetting(SETTINGS.localAiRematch)) {
+                const local = await requestLocalAiCopy(track, id, quality, options);
+                if (local.descriptor) return local.descriptor;
+                skip = local.missingId;
+            }
+            const descriptor = await requestOtherCopy(track, id, quality, options, skip);
+            if (descriptor) return descriptor;
+        }
         throw error;
     }
 };

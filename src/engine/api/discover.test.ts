@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Track } from '@/engine/types';
-import { seedIds } from './discover';
+import { RECOMMENDED_SEED_LIMIT, seedIds, submittedSeeds } from './discover';
 
 const seed = (id: string, name: string) => ({ id, artist: { id: '', name }, artists: [] }) as unknown as Track;
 
@@ -13,5 +13,11 @@ describe('seedIds', () => {
         const seeds = [seed('tracks:track:1', 'A'), seed('tracks:track:2', 'B'), seed('x:a', 'A'), seed('x:c', 'C')];
         expect(seedIds(seeds, 6)).toBe('x:a,x:c,2');
         expect(seedIds(seeds, 2)).toBe('x:a,x:c');
+    });
+
+    it('returns only the seeds that seedIds submits', () => {
+        const seeds = [seed('tracks:track:1', 'A'), seed('tracks:track:2', 'B'), seed('x:a', 'A'), seed('x:c', 'C')];
+        expect(RECOMMENDED_SEED_LIMIT).toBe(6);
+        expect(submittedSeeds(seeds, 6).map((item) => item.id)).toEqual(['x:a', 'x:c', 'tracks:track:2']);
     });
 });

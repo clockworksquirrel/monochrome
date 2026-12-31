@@ -14,13 +14,20 @@ import type { Quality, Track } from '@/engine/types';
 import { i18n } from '@/i18n';
 import { volumeCurve } from '@/lib/volume';
 import { createEmitter } from './emitter';
-import { isDuplicateUnavailable, MAX_SKIPS_IN_A_ROW, type MidPlayRecovery } from './failover';
+import {
+    decideBusyRetry,
+    isDuplicateUnavailable,
+    MAX_SKIPS_IN_A_ROW,
+    type BusyRetry,
+    type MidPlayRecovery,
+} from './failover';
 import { setMediaMetadata, setMediaPlaybackState, setMediaPosition } from './media-session';
 import { nativeOutput } from './native';
 import { loadPosition, saveQueue } from './persistence';
 import { Preloader } from './preload';
 import { QueueModel, REPEAT } from './queue-model';
 import { RecentlyPlayed } from './recommendations';
+import { findRematch, shouldRematch } from './rematch';
 import { SilenceTracker } from './silence';
 import { SleepTimer } from './sleep-timer';
 import { loadElement, refreshSession, resetElement, resolveStream, waitForCanPlay, type StreamInfo } from './stream';
@@ -57,6 +64,7 @@ interface PlayerHooks {
 interface PlayOptions {
     gesture?: boolean;
     prepared?: PreparedPlayback;
+    busyRetry?: boolean;
 }
 
 const GTK_MIN_RAW_SPEED = 0.8;
@@ -88,6 +96,7 @@ export class PlayerCore {
     readonly sleep = new SleepTimer({
         onFade: () => this.applyVolume(),
         onExpire: () => {
+            this.invalidateRecovery();
             this.active.pause();
             this.hooks.sleepExpired();
         },
@@ -356,10 +365,68 @@ export class PlayerCore {
         reportPlay(stream.rid, { ok: true, ms: Date.now() - started, lossless: stream.quality === 'LOSSLESS' });
     }
 
+    rematchTried = new Set<string>();
+    busyRetry: BusyRetry | null = null;
+    private recoveryToken = 0;
+    private pendingRematch: string | null = null;
+
+    invalidateRecovery(): void {
+        this.recoveryToken++;
+        this.busyRetry = null;
+        if (this.pendingRematch) this.rematchTried.delete(this.pendingRematch);
+        this.pendingRematch = null;
+        if (this.resumePosition === 0 && this.startPosition > 0 && !(this.active.src || this.active.currentSrc)) {
+            this.resumePosition = this.startPosition;
+        }
+    }
+
     reportUnavailable(track: Track | null, cause?: unknown, session: SessionProblem | null = null): boolean {
         if (!track) return false;
         if (this.midPlayRecovery?.id === track.id && this.hooks.recover()) return true;
         const now = Date.now();
+        if (session === null && isRateLimit(cause)) {
+            const decision = decideBusyRetry(this.busyRetry, track.id, now);
+            this.busyRetry = decision.state;
+            if (decision.retry) {
+                this.error = i18n.t('engine.playback.serverBusy');
+                this.notify();
+                const sequence = this.sequence;
+                const token = this.recoveryToken;
+                setTimeout(() => {
+                    if (this.recoveryToken === token && this.track?.id === track.id && this.sequence === sequence) {
+                        void this.playFromQueue(this.startPosition, { busyRetry: true });
+                    }
+                }, decision.delayMs);
+                return true;
+            }
+            this.lastUnavailable = { id: track.id, at: now };
+            this.error = i18n.t('engine.playback.serverBusyGiveUp');
+            this.notify();
+            this.events.emit('unavailable', track, this.error, cause);
+            return false;
+        }
+        if (shouldRematch(cause, session, getSetting(SETTINGS.localAiRematch), this.rematchTried, track.id)) {
+            if (this.rematchTried.size > 500) this.rematchTried.clear();
+            this.rematchTried.add(track.id);
+            this.error = i18n.t('engine.playback.rematching');
+            this.notify();
+            const sequence = this.sequence;
+            const token = this.recoveryToken;
+            this.pendingRematch = track.id;
+            void findRematch(track).then((match) => {
+                if (this.recoveryToken !== token || this.track?.id !== track.id || this.sequence !== sequence) return;
+                this.pendingRematch = null;
+                if (!match || !this.queue.replaceCurrent(match)) {
+                    const retrying = this.reportUnavailable(track, cause, session);
+                    if (!retrying && !this.active.error && !isRefusal(cause)) this.skipUnavailable(track);
+                    return;
+                }
+                this.rematchTried.add(match.id);
+                this.persistQueue();
+                void this.playFromQueue(this.startPosition);
+            });
+            return true;
+        }
         if (isDuplicateUnavailable(this.lastUnavailable, track.id, now)) return false;
         this.lastUnavailable = { id: track.id, at: now };
         this.error =
@@ -399,11 +466,16 @@ export class PlayerCore {
         return { element, stream };
     }
 
-    async playFromQueue(startTime = 0, { gesture = false, prepared: given }: PlayOptions = {}): Promise<void> {
+    async playFromQueue(
+        startTime = 0,
+        { gesture = false, prepared: given, busyRetry = false }: PlayOptions = {}
+    ): Promise<void> {
         this.resumePosition = 0;
         this.startPosition = startTime;
         this.staleStream = false;
         const sequence = ++this.sequence;
+        const token = this.recoveryToken;
+        if (!busyRetry) this.busyRetry = null;
         const track = this.queue.current?.track;
         if (!track) return;
         if (!this.isPlayable(track)) return this.hooks.playNext();
@@ -427,8 +499,9 @@ export class PlayerCore {
         setMediaMetadata(track);
         setMediaPlaybackState(!this.active.paused);
         const current = () => this.sequence === sequence;
+        const valid = () => this.sequence === sequence && this.recoveryToken === token;
         try {
-            if (!prepared && gesture && this.preloader.startImmediately(track, startTime, sequence)) return;
+            if (!prepared && gesture && this.preloader.startImmediately(track, startTime, sequence, valid)) return;
             const pending = this.listenRetry?.id === track.id ? this.listenRetry : null;
             const retry = pending?.attempt ?? 0;
             const started = Date.now();
@@ -438,7 +511,7 @@ export class PlayerCore {
                 (cached
                     ? refreshSession(cached)
                     : await resolveStream(track, this.quality, { attempt: retry, failed: pending?.failed ?? null }));
-            if (!current()) return;
+            if (!valid()) return;
             this.stream = stream;
             this.crossfading = false;
             this.crossfadeUnavailable = false;
@@ -448,20 +521,24 @@ export class PlayerCore {
             if (prepared) {
                 this.applyEffects();
                 if (this.active.paused && !(await this.safePlay())) return;
+                if (!valid()) return;
                 this.notify();
             } else {
                 loadElement(this.active, stream.url);
                 this.applyEffects();
                 if (!stream.listenId && !(await waitForCanPlay(this.active))) return;
-                if (!current()) return;
+                if (this.sequence !== sequence) return;
                 if (startTime > 0) this.active.currentTime = startTime;
+                if (!valid()) return;
                 if (!(await this.safePlay())) return;
+                if (!valid()) return;
             }
             this.skips = 0;
+            this.busyRetry = null;
             this.reportStarted(stream, started);
             this.preloader.request();
         } catch (error) {
-            if (!current()) return;
+            if (!valid()) return;
             if (isAutoplayRejection(error)) {
                 this.autoplayBlocked = true;
                 return;

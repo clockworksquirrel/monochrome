@@ -196,6 +196,7 @@ export class Player {
     }
 
     pause(): void {
+        this.core.invalidateRecovery();
         this.core.active.pause();
         this.core.persistQueue();
     }

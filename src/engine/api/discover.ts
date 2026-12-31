@@ -19,7 +19,9 @@ export interface ExploreResults {
     tracks: Track[];
 }
 
-type Seed = Pick<Track, 'id' | 'artist' | 'artists'>;
+export type Seed = Pick<Track, 'id' | 'artist' | 'artists'>;
+
+export const RECOMMENDED_SEED_LIMIT = 6;
 
 interface Options {
     limit?: number;
@@ -54,16 +56,21 @@ const artistsOf = (raw: RawArtist[] = []): Artist[] => {
     return artists;
 };
 
-export const seedIds = (seeds: readonly Seed[], max: number): string => {
-    const byArtist = new Map<string, string>();
+export const submittedSeeds = (seeds: readonly Seed[], max: number): Seed[] => {
+    const byArtist = new Map<string, Seed>();
     const isCurrent = (seed: Seed) => seed.id.startsWith('x:');
     for (const seed of [...seeds.filter(isCurrent), ...seeds.filter((s) => !isCurrent(s))]) {
         const name = cleanString(seed.artist.name || seed.artists[0]?.name || '');
-        if (seed.id && name && !byArtist.has(name)) byArtist.set(name, seed.id.replace(/^tracks:track:(?=\d+$)/, ''));
+        if (seed.id && name && !byArtist.has(name)) byArtist.set(name, seed);
         if (byArtist.size >= max) break;
     }
-    return [...byArtist.values()].join(',');
+    return [...byArtist.values()];
 };
+
+export const seedIds = (seeds: readonly Seed[], max: number): string =>
+    submittedSeeds(seeds, max)
+        .map((seed) => seed.id.replace(/^tracks:track:(?=\d+$)/, ''))
+        .join(',');
 
 export const getGenres = async (): Promise<Genre[]> => (await discover<{ genres?: Genre[] }>('/genres')).genres ?? [];
 
@@ -78,7 +85,7 @@ export const recommendedTracks = async (
     seeds: readonly Seed[],
     { limit = 20, skipCache = false }: Options = {}
 ): Promise<Track[]> => {
-    const ids = seedIds(seeds, 6);
+    const ids = seedIds(seeds, RECOMMENDED_SEED_LIMIT);
     if (!ids) return [];
     const data = await discover<{ tracks?: RawTrack[] }>('/radio', { ids, limit, fresh: skipCache ? 1 : undefined });
     return tracksOf(data.tracks);
