@@ -435,6 +435,103 @@ describe('pausing during a pending stream lookup', () => {
     });
 });
 
+describe('pausing during a pending recovery', () => {
+    let player: Player;
+    let core: PlayerCore;
+
+    beforeEach(() => {
+        vi.useFakeTimers();
+        vi.spyOn(Math, 'random').mockReturnValue(0);
+        vi.mocked(resolveStream).mockReset();
+        vi.mocked(findRematch).mockReset();
+        vi.mocked(waitForCanPlay).mockReset();
+        player = new Player();
+        core = player.core;
+        prepareCore(core);
+        core.queue.set([track('a')], 0);
+    });
+
+    afterEach(() => {
+        vi.useRealTimers();
+        vi.restoreAllMocks();
+        setSetting(SETTINGS.localAiRematch, false);
+        localStorage.clear();
+    });
+
+    test('resumes at the start position after pause cancels a pending busy retry', async () => {
+        vi.mocked(resolveStream).mockRejectedValueOnce(busy()).mockResolvedValueOnce(stream('a'));
+
+        await core.playFromQueue(30);
+        expect(core.loading).toBe(false);
+        expect(core.busyRetry).toEqual({ id: 'a', count: 1, at: expect.any(Number) });
+
+        player.pause();
+        expect(core.busyRetry).toBeNull();
+        await vi.advanceTimersByTimeAsync(8000);
+        expect(resolveStream).toHaveBeenCalledTimes(1);
+
+        await player.togglePlay();
+        expect(resolveStream).toHaveBeenCalledTimes(2);
+        expect(core.startPosition).toBe(30);
+        expect(core.active.currentTime).toBe(30);
+    });
+
+    test('resumes at the start position after pause cancels a pending rematch', async () => {
+        setSetting(SETTINGS.localAiRematch, true);
+        let resolve!: (value: Track | null) => void;
+        const pending = new Promise<Track | null>((done) => {
+            resolve = done;
+        });
+        vi.mocked(resolveStream).mockRejectedValueOnce(new NoSourceError()).mockResolvedValueOnce(stream('a'));
+        vi.mocked(findRematch).mockReturnValue(pending);
+
+        await core.playFromQueue(30);
+        expect(core.loading).toBe(false);
+        expect(findRematch).toHaveBeenCalledTimes(1);
+        expect(core.rematchTried.has('a')).toBe(true);
+
+        player.pause();
+        expect(core.rematchTried.has('a')).toBe(false);
+        resolve(track('b'));
+        await pending;
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(core.queue.current?.track.id).toBe('a');
+        expect(resolveStream).toHaveBeenCalledTimes(1);
+
+        await player.togglePlay();
+        expect(resolveStream).toHaveBeenCalledTimes(2);
+        expect(core.startPosition).toBe(30);
+        expect(core.active.currentTime).toBe(30);
+    });
+
+    test('keeps an existing resume position when pause cancels a pending busy retry', async () => {
+        vi.mocked(resolveStream).mockRejectedValueOnce(busy()).mockResolvedValueOnce(stream('a'));
+
+        await core.playFromQueue(30);
+        expect(core.loading).toBe(false);
+        core.resumePosition = 12;
+
+        player.pause();
+        expect(core.resumePosition).toBe(12);
+
+        await player.togglePlay();
+        expect(core.startPosition).toBe(12);
+        expect(core.active.currentTime).toBe(12);
+    });
+
+    test('does not save the start position when the element already has a source', async () => {
+        vi.mocked(resolveStream).mockResolvedValueOnce(stream('a'));
+
+        await core.playFromQueue(30);
+        expect(core.loading).toBe(false);
+        core.active.src = 'https://example.com/a';
+
+        player.pause();
+        expect(core.resumePosition).toBe(0);
+    });
+});
+
 describe('Player.pause', () => {
     test('cancels a pending busy retry', async () => {
         vi.useFakeTimers();

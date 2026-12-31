@@ -375,12 +375,7 @@ export class PlayerCore {
         this.busyRetry = null;
         if (this.pendingRematch) this.rematchTried.delete(this.pendingRematch);
         this.pendingRematch = null;
-        if (
-            this.loading &&
-            this.resumePosition === 0 &&
-            this.startPosition > 0 &&
-            !(this.active.src || this.active.currentSrc)
-        ) {
+        if (this.resumePosition === 0 && this.startPosition > 0 && !(this.active.src || this.active.currentSrc)) {
             this.resumePosition = this.startPosition;
         }
     }
