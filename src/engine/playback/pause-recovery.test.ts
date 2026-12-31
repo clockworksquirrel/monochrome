@@ -323,6 +323,118 @@ describe('gesture start from a cached stream', () => {
     });
 });
 
+describe('pausing during a pending stream lookup', () => {
+    let player: Player;
+    let core: PlayerCore;
+
+    const deferredStream = () => {
+        let resolve!: (value: StreamInfo) => void;
+        let reject!: (error: unknown) => void;
+        const promise = new Promise<StreamInfo>((done, fail) => {
+            resolve = done;
+            reject = fail;
+        });
+        return { promise, resolve, reject };
+    };
+
+    beforeEach(() => {
+        vi.useFakeTimers();
+        vi.spyOn(Math, 'random').mockReturnValue(0);
+        vi.mocked(resolveStream).mockReset();
+        vi.mocked(findRematch).mockReset();
+        vi.mocked(waitForCanPlay).mockReset();
+        player = new Player();
+        core = player.core;
+        prepareCore(core);
+        core.queue.set([track('a')], 0);
+    });
+
+    afterEach(() => {
+        vi.useRealTimers();
+        vi.restoreAllMocks();
+        setSetting(SETTINGS.localAiRematch, false);
+        localStorage.clear();
+    });
+
+    test('resumes from the requested start after pause and the old lookup completes', async () => {
+        const lookup = deferredStream();
+        vi.mocked(resolveStream).mockReturnValueOnce(lookup.promise);
+
+        const playing = core.playFromQueue(30);
+        expect(resolveStream).toHaveBeenCalledTimes(1);
+        player.pause();
+        lookup.resolve(stream('a'));
+        await playing;
+
+        expect(core.loading).toBe(false);
+        expect(core.resumePosition).toBe(30);
+
+        vi.mocked(resolveStream).mockResolvedValueOnce(stream('a'));
+        await player.togglePlay();
+
+        expect(resolveStream).toHaveBeenCalledTimes(2);
+        expect(core.startPosition).toBe(30);
+        expect(core.active.currentTime).toBe(30);
+    });
+
+    test('resumes from the requested start when resumed before the old lookup completes', async () => {
+        const oldLookup = deferredStream();
+        const resumedLookup = deferredStream();
+        vi.mocked(resolveStream).mockReturnValueOnce(oldLookup.promise).mockReturnValueOnce(resumedLookup.promise);
+
+        const playing = core.playFromQueue(30);
+        player.pause();
+        const resuming = player.togglePlay();
+        expect(resolveStream).toHaveBeenCalledTimes(2);
+
+        resumedLookup.resolve(stream('a'));
+        await resuming;
+        oldLookup.resolve(stream('a'));
+        await playing;
+
+        expect(core.startPosition).toBe(30);
+        expect(core.active.currentTime).toBe(30);
+    });
+
+    test('does not set a stale resume position when invalidated after the element is loaded', async () => {
+        let finishWait!: (ready: boolean) => void;
+        const waiting = new Promise<boolean>((done) => {
+            finishWait = done;
+        });
+        vi.mocked(resolveStream).mockResolvedValue({ ...stream('a'), listenId: null });
+        vi.mocked(waitForCanPlay).mockReturnValue(waiting);
+
+        const playing = core.playFromQueue(30);
+        await Promise.resolve();
+        await Promise.resolve();
+        core.active.src = 'https://example.com/a';
+        expect(core.loading).toBe(true);
+        core.invalidateRecovery();
+        finishWait(true);
+        await playing;
+
+        expect(core.active.currentTime).toBe(30);
+        expect(core.resumePosition).toBe(0);
+    });
+
+    test('does not leak a cancelled lookup start position to the next track', async () => {
+        core.queue.set([track('a'), track('b')], 0);
+        const lookupA = deferredStream();
+        vi.mocked(resolveStream).mockReturnValueOnce(lookupA.promise).mockResolvedValueOnce(stream('b'));
+
+        const playingA = core.playFromQueue(30);
+        player.pause();
+        core.queue.index = 1;
+        await core.playFromQueue(0);
+        lookupA.resolve(stream('a'));
+        await playingA;
+
+        expect(core.startPosition).toBe(0);
+        expect(core.resumePosition).toBe(0);
+        expect(core.active.currentTime).toBe(0);
+    });
+});
+
 describe('Player.pause', () => {
     test('cancels a pending busy retry', async () => {
         vi.useFakeTimers();

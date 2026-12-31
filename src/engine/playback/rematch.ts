@@ -112,7 +112,7 @@ const matchesArtist = (track: Track, candidate: Track): boolean => {
     if (!target) return false;
     return candidate.artists.some((artist) => {
         const name = cleanString(artist.name);
-        return !!name && (name === target || name.includes(target) || target.includes(name));
+        return !!name && name === target;
     });
 };
 

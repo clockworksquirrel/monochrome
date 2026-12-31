@@ -213,6 +213,74 @@ describe('pickRematch identity eligibility', () => {
 
         expect(pickRematch(target, [impostor])).toBeNull();
     });
+
+    test('rejects a longer artist name that contains the target artist when the ISRC differs or is absent', () => {
+        const target = make('target', {
+            artist: artist('artist-abba', 'ABBA'),
+            artists: [artist('artist-abba', 'ABBA')],
+            isrc: 'US-ABC-123',
+        });
+        const withoutIsrc = make('c1', {
+            artist: artist('artist-tribute', 'ABBA Tribute'),
+            artists: [artist('artist-tribute', 'ABBA Tribute')],
+        });
+        const differentIsrc = make('c2', {
+            artist: artist('artist-tribute', 'ABBA Tribute'),
+            artists: [artist('artist-tribute', 'ABBA Tribute')],
+            isrc: 'US-ABC-999',
+        });
+
+        expect(pickRematch(target, [withoutIsrc])).toBeNull();
+        expect(pickRematch(target, [differentIsrc])).toBeNull();
+    });
+
+    test('rejects a shorter artist name contained in the target artist when the ISRC differs or is absent', () => {
+        const target = make('target', {
+            artist: artist('artist-adeleroberts', 'Adele Roberts'),
+            artists: [artist('artist-adeleroberts', 'Adele Roberts')],
+            isrc: 'US-ABC-123',
+        });
+        const withoutIsrc = make('c1', {
+            artist: artist('artist-adele', 'Adele'),
+            artists: [artist('artist-adele', 'Adele')],
+        });
+        const differentIsrc = make('c2', {
+            artist: artist('artist-adele', 'Adele'),
+            artists: [artist('artist-adele', 'Adele')],
+            isrc: 'US-ABC-999',
+        });
+
+        expect(pickRematch(target, [withoutIsrc])).toBeNull();
+        expect(pickRematch(target, [differentIsrc])).toBeNull();
+    });
+
+    test('accepts an exact normalized artist name', () => {
+        const target = make('target', {
+            artist: artist('artist-beyonce', 'Beyoncé'),
+            artists: [artist('artist-beyonce', 'Beyoncé')],
+        });
+        const match = make('c1', {
+            artist: artist('artist-beyonce', 'BEYONCE!'),
+            artists: [artist('artist-beyonce', 'BEYONCE!')],
+        });
+
+        expect(pickRematch(target, [match])).toBe(match);
+    });
+
+    test('accepts a longer-named candidate when the normalized ISRC matches', () => {
+        const target = make('target', {
+            artist: artist('artist-abba', 'ABBA'),
+            artists: [artist('artist-abba', 'ABBA')],
+            isrc: 'US-ABC-123',
+        });
+        const match = make('c1', {
+            artist: artist('artist-tribute', 'ABBA Tribute'),
+            artists: [artist('artist-tribute', 'ABBA Tribute')],
+            isrc: ' us-abc-123 ',
+        });
+
+        expect(pickRematch(target, [match])).toBe(match);
+    });
 });
 
 describe('pickRematch editions and blocking', () => {
@@ -462,6 +530,64 @@ describe('findRematch', () => {
         const similarity = vi.fn(async () => [1]);
 
         await expect(findRematch(target, { search: async () => [match], similarity })).resolves.toBe(match);
+        expect(similarity).not.toHaveBeenCalled();
+    });
+
+    test('rejects a longer artist name that contains the target artist', async () => {
+        const target = make('target', {
+            artist: artist('artist-abba', 'ABBA'),
+            artists: [artist('artist-abba', 'ABBA')],
+        });
+        const tribute = make('c1', {
+            artist: artist('artist-tribute', 'ABBA Tribute'),
+            artists: [artist('artist-tribute', 'ABBA Tribute')],
+        });
+        const similarity = vi.fn(async () => [1]);
+
+        await expect(findRematch(target, { search: async () => [tribute], similarity })).resolves.toBeNull();
+        expect(similarity).not.toHaveBeenCalled();
+    });
+
+    test('rejects a shorter artist name contained in the target artist', async () => {
+        const target = make('target', {
+            artist: artist('artist-adeleroberts', 'Adele Roberts'),
+            artists: [artist('artist-adeleroberts', 'Adele Roberts')],
+        });
+        const adele = make('c1', {
+            artist: artist('artist-adele', 'Adele'),
+            artists: [artist('artist-adele', 'Adele')],
+        });
+        const similarity = vi.fn(async () => [1]);
+
+        await expect(findRematch(target, { search: async () => [adele], similarity })).resolves.toBeNull();
+        expect(similarity).not.toHaveBeenCalled();
+    });
+
+    test('returns an exact normalized artist name match', async () => {
+        const target = make('target', {
+            artist: artist('artist-beyonce', 'Beyoncé'),
+            artists: [artist('artist-beyonce', 'Beyoncé')],
+        });
+        const match = make('c1', {
+            artist: artist('artist-beyonce', 'BEYONCE!'),
+            artists: [artist('artist-beyonce', 'BEYONCE!')],
+        });
+        const similarity = vi.fn(async () => [1]);
+
+        await expect(findRematch(target, { search: async () => [match], similarity })).resolves.toBe(match);
+        expect(similarity).not.toHaveBeenCalled();
+    });
+
+    test('returns a multi-credit candidate crediting the target artist', async () => {
+        const target = make('target', { explicit: true });
+        const featured = make('c1', {
+            explicit: true,
+            artist: artist('artist-b', 'Artist B'),
+            artists: [artist('artist-b', 'Artist B'), artist('artist-a', 'Artist A')],
+        });
+        const similarity = vi.fn(async () => [1]);
+
+        await expect(findRematch(target, { search: async () => [featured], similarity })).resolves.toBe(featured);
         expect(similarity).not.toHaveBeenCalled();
     });
 
