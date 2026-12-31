@@ -152,6 +152,26 @@ describe('recovery invalidation and busy retry', () => {
         expect(core.loading).toBe(false);
     });
 
+    test('does not seek the new track when a cancelled load finishes after a track switch', async () => {
+        let finishWait!: (ready: boolean) => void;
+        const waiting = new Promise<boolean>((done) => {
+            finishWait = done;
+        });
+        vi.mocked(resolveStream).mockResolvedValue({ ...stream('a'), listenId: null });
+        vi.mocked(waitForCanPlay).mockImplementationOnce(() => waiting).mockResolvedValue(true);
+        core.queue.set([track('a'), track('b')], 0);
+
+        const playingA = core.playFromQueue(30);
+        await Promise.resolve();
+        await Promise.resolve();
+        core.queue.index = 1;
+        await core.playFromQueue(0);
+        finishWait(true);
+        await playingA;
+
+        expect(core.active.currentTime).toBe(0);
+    });
+
     test('pause cancels a pending rematch and frees the track for a later attempt', async () => {
         setSetting(SETTINGS.localAiRematch, true);
         let resolve!: (value: Track | null) => void;
