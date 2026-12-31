@@ -158,7 +158,9 @@ describe('recovery invalidation and busy retry', () => {
             finishWait = done;
         });
         vi.mocked(resolveStream).mockResolvedValue({ ...stream('a'), listenId: null });
-        vi.mocked(waitForCanPlay).mockImplementationOnce(() => waiting).mockResolvedValue(true);
+        vi.mocked(waitForCanPlay)
+            .mockImplementationOnce(() => waiting)
+            .mockResolvedValue(true);
         core.queue.set([track('a'), track('b')], 0);
 
         const playingA = core.playFromQueue(30);
@@ -196,6 +198,128 @@ describe('recovery invalidation and busy retry', () => {
 
         core.reportUnavailable(target, new NoSourceError(), null);
         expect(findRematch).toHaveBeenCalledTimes(2);
+    });
+});
+
+describe('gesture start from a cached stream', () => {
+    let core: PlayerCore;
+
+    const settle = async (): Promise<void> => {
+        for (let i = 0; i < 10; i++) await Promise.resolve();
+    };
+
+    const deferredPlay = () => {
+        let resolve!: (played: boolean) => void;
+        let reject!: (error: unknown) => void;
+        const promise = new Promise<boolean>((done, fail) => {
+            resolve = done;
+            reject = fail;
+        });
+        return { promise, resolve, reject };
+    };
+
+    beforeEach(() => {
+        vi.useFakeTimers();
+        vi.spyOn(Math, 'random').mockReturnValue(0);
+        vi.mocked(resolveStream).mockReset();
+        vi.mocked(findRematch).mockReset();
+        vi.mocked(waitForCanPlay).mockReset();
+        core = new PlayerCore();
+        prepareCore(core);
+        core.queue.set([track('a')], 0);
+        core.preloader.store('a', stream('a'));
+    });
+
+    afterEach(() => {
+        vi.useRealTimers();
+        vi.restoreAllMocks();
+        setSetting(SETTINGS.localAiRematch, false);
+        localStorage.clear();
+    });
+
+    test('does not restart after Player.pause when the gesture safePlay rejects', async () => {
+        const play = deferredPlay();
+        vi.mocked(resolveStream).mockResolvedValue(stream('a'));
+        const player = new Player();
+        const playerCore = player.core;
+        prepareCore(playerCore);
+        playerCore.queue.set([track('a')], 0);
+        playerCore.preloader.store('a', stream('a'));
+        const playSpy = vi.fn(() => play.promise);
+        playerCore.safePlay = playSpy;
+
+        await playerCore.playFromQueue(0, { gesture: true });
+        expect(playSpy).toHaveBeenCalledTimes(1);
+        expect(playerCore.sequence).toBe(1);
+
+        player.pause();
+        play.reject(new Error('play failed'));
+        await settle();
+
+        expect(resolveStream).not.toHaveBeenCalled();
+        expect(playerCore.sequence).toBe(1);
+        expect(playerCore.loading).toBe(false);
+    });
+
+    test('does not restart after the sleep timer expires when the gesture safePlay rejects', async () => {
+        const play = deferredPlay();
+        vi.mocked(resolveStream).mockResolvedValue(stream('a'));
+        core.safePlay = () => play.promise;
+
+        await core.playFromQueue(0, { gesture: true });
+        core.sleep.set(0.01);
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(core.sleep.state.mode).toBe('off');
+
+        play.reject(new Error('play failed'));
+        await settle();
+
+        expect(resolveStream).not.toHaveBeenCalled();
+        expect(core.sequence).toBe(1);
+        expect(core.loading).toBe(false);
+    });
+
+    test('restarts through playFromQueue when the gesture safePlay rejects without cancellation', async () => {
+        const play = deferredPlay();
+        vi.mocked(resolveStream).mockResolvedValue(stream('a'));
+        const safePlay = vi.fn<PlayerCore['safePlay']>().mockReturnValueOnce(play.promise).mockResolvedValue(true);
+        core.safePlay = safePlay;
+
+        await core.playFromQueue(12, { gesture: true });
+        play.reject(new Error('play failed'));
+        await settle();
+
+        expect(safePlay).toHaveBeenCalledTimes(2);
+        expect(resolveStream).toHaveBeenCalledTimes(1);
+        expect(core.sequence).toBe(2);
+        expect(core.error).toBeNull();
+        expect(core.loading).toBe(false);
+    });
+
+    test('does not request preloading when the gesture safePlay resolves after pause', async () => {
+        const play = deferredPlay();
+        core.safePlay = () => play.promise;
+        const request = vi.spyOn(core.preloader, 'request');
+
+        await core.playFromQueue(0, { gesture: true });
+        core.invalidateRecovery();
+        core.active.pause();
+        play.resolve(true);
+        await settle();
+
+        expect(request).not.toHaveBeenCalled();
+    });
+
+    test('requests preloading when the gesture safePlay resolves while still valid', async () => {
+        const play = deferredPlay();
+        core.safePlay = () => play.promise;
+        const request = vi.spyOn(core.preloader, 'request');
+
+        await core.playFromQueue(0, { gesture: true });
+        play.resolve(true);
+        await settle();
+
+        expect(request).toHaveBeenCalledTimes(1);
     });
 });
 

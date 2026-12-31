@@ -56,6 +56,7 @@ export const loadRecommendedSongs = async (
         if (busy?.()) return [];
         await wait(SONG_RETRY_GAP_MS, signal);
         throwIfAborted(signal);
+        if (busy?.()) return [];
 
         const seeds = freshNewFormatSeeds(library, used, random);
         if (!seeds.length) return [];

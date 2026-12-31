@@ -139,6 +139,82 @@ describe('pickRematch', () => {
     });
 });
 
+describe('pickRematch identity eligibility', () => {
+    const other = (id: string, overrides: Partial<Track> = {}): Track =>
+        make(id, {
+            artist: artist('artist-b', 'Artist B'),
+            artists: [artist('artist-b', 'Artist B')],
+            ...overrides,
+        });
+
+    test('rejects an explicit same-title same-duration candidate from another artist', () => {
+        const target = make('target', { explicit: true });
+        const impostor = other('c1', { explicit: true });
+
+        expect(pickRematch(target, [impostor])).toBeNull();
+    });
+
+    test('accepts an explicit same-title candidate from the same artist', () => {
+        const target = make('target', { explicit: true });
+        const match = make('c1', { explicit: true });
+
+        expect(pickRematch(target, [match])).toBe(match);
+    });
+
+    test('accepts a normalized identical ISRC from another artist', () => {
+        const target = make('target', { explicit: true, isrc: ' US-ABC-123 ' });
+        const match = other('c1', { explicit: true, isrc: 'us-abc-123' });
+
+        expect(pickRematch(target, [match])).toBe(match);
+    });
+
+    test('accepts a candidate crediting the target artist alongside another artist', () => {
+        const target = make('target', { explicit: true });
+        const featured = other('c1', {
+            explicit: true,
+            artists: [artist('artist-b', 'Artist B'), artist('artist-a', 'Artist A')],
+        });
+
+        expect(pickRematch(target, [featured])).toBe(featured);
+    });
+
+    test('ignores empty cleaned artist names when the ISRC differs', () => {
+        const target = make('target', {
+            artist: artist('artist-a', '!!!'),
+            artists: [artist('artist-a', '!!!')],
+            isrc: 'US-ABC-123',
+        });
+        const sameEmpty = make('c1', {
+            artist: artist('artist-b', '???'),
+            artists: [artist('artist-b', '???')],
+            isrc: 'US-ABC-999',
+        });
+        const isrcMatch = make('c2', {
+            artist: artist('artist-c', 'Other'),
+            artists: [artist('artist-c', 'Other')],
+            isrc: 'us-abc-123',
+        });
+
+        expect(pickRematch(target, [sameEmpty])).toBeNull();
+        expect(pickRematch(target, [sameEmpty, isrcMatch])).toBe(isrcMatch);
+    });
+
+    test('rejects another artist even when the title matches but the edition differs', () => {
+        const target = make('target', { explicit: true });
+        const instrumental = other('c1', { explicit: true, version: 'Instrumental' });
+
+        expect(pickRematch(target, [instrumental])).toBeNull();
+    });
+
+    test('rejects a blocked explicit candidate from another artist', () => {
+        const target = make('target', { explicit: true });
+        const impostor = other('c1', { explicit: true });
+        blockTrack(impostor);
+
+        expect(pickRematch(target, [impostor])).toBeNull();
+    });
+});
+
 describe('pickRematch editions and blocking', () => {
     test('rejects a candidate whose separate version marks another edition', () => {
         const target = make('target');
@@ -181,7 +257,14 @@ describe('pickRematch editions and blocking', () => {
         const target = make('target');
         const blockedTrack = make('c1');
         const blockedAlbum = make('c2', {
-            album: { id: 'blocked-album', title: 'Album', cover: null, releaseDate: null, label: 'Global Records', copyright: null },
+            album: {
+                id: 'blocked-album',
+                title: 'Album',
+                cover: null,
+                releaseDate: null,
+                label: 'Global Records',
+                copyright: null,
+            },
         });
         const allowed = make('c3');
         blockTrack(blockedTrack);
@@ -342,6 +425,57 @@ describe('findRematch', () => {
         const similarity = vi.fn(async () => [1]);
 
         await expect(findRematch(target, { search: async () => [instrumental], similarity })).resolves.toBeNull();
+        expect(similarity).not.toHaveBeenCalled();
+    });
+
+    test('returns null without similarity for an explicit candidate from another artist', async () => {
+        const target = make('target', { explicit: true });
+        const impostor = make('c1', {
+            explicit: true,
+            artist: artist('artist-b', 'Artist B'),
+            artists: [artist('artist-b', 'Artist B')],
+        });
+        const similarity = vi.fn(async () => [1]);
+
+        await expect(findRematch(target, { search: async () => [impostor], similarity })).resolves.toBeNull();
+        expect(similarity).not.toHaveBeenCalled();
+    });
+
+    test('returns an explicit candidate from the same artist', async () => {
+        const target = make('target', { explicit: true });
+        const match = make('c1', { explicit: true });
+        const similarity = vi.fn(async () => [1]);
+
+        await expect(findRematch(target, { search: async () => [match], similarity })).resolves.toBe(match);
+        expect(similarity).not.toHaveBeenCalled();
+    });
+
+    test('returns a candidate from another artist when the normalized ISRC matches', async () => {
+        const target = make('target', { explicit: true, isrc: ' US-ABC-123 ' });
+        const match = make('c1', {
+            explicit: true,
+            title: 'Different Song',
+            isrc: 'us-abc-123',
+            artist: artist('artist-b', 'Artist B'),
+            artists: [artist('artist-b', 'Artist B')],
+        });
+        const similarity = vi.fn(async () => [1]);
+
+        await expect(findRematch(target, { search: async () => [match], similarity })).resolves.toBe(match);
+        expect(similarity).not.toHaveBeenCalled();
+    });
+
+    test('excludes a blocked explicit candidate from another artist before viability', async () => {
+        const target = make('target', { explicit: true });
+        const impostor = make('c1', {
+            explicit: true,
+            artist: artist('artist-b', 'Artist B'),
+            artists: [artist('artist-b', 'Artist B')],
+        });
+        blockTrack(impostor);
+        const similarity = vi.fn(async () => [1]);
+
+        await expect(findRematch(target, { search: async () => [impostor], similarity })).resolves.toBeNull();
         expect(similarity).not.toHaveBeenCalled();
     });
 });

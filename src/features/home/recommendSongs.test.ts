@@ -136,6 +136,58 @@ describe('loadRecommendedSongs', () => {
         expect(busy).toHaveBeenCalledTimes(1);
     });
 
+    test('stops without selecting seeds or fetching when busy becomes true during the retry wait', async () => {
+        const fetchTracks = vi.fn<SongDeps['fetchTracks']>(async () => []);
+        const wait = vi.fn<NonNullable<SongDeps['wait']>>(async () => undefined);
+        const busy = vi.fn<() => boolean>().mockReturnValueOnce(false).mockReturnValueOnce(true);
+        const random = vi.fn(() => 0.5);
+
+        const songs = await loadRecommendedSongs(
+            library({ favoriteTracks: [track('x:fresh-1'), track('x:fresh-2')] }),
+            [track('x:seed')],
+            false,
+            {
+                fetchTracks,
+                finish,
+                wait,
+                busy,
+                random,
+            }
+        );
+
+        expect(songs).toEqual([]);
+        expect(fetchTracks).toHaveBeenCalledTimes(1);
+        expect(wait).toHaveBeenCalledTimes(1);
+        expect(busy).toHaveBeenCalledTimes(2);
+        expect(random).not.toHaveBeenCalled();
+    });
+
+    test('retries normally when busy stays clear through the retry wait', async () => {
+        const result = track('x:result');
+        const fetchTracks = vi.fn<SongDeps['fetchTracks']>(async () => []);
+        fetchTracks.mockResolvedValueOnce([]).mockResolvedValueOnce([result]);
+        const wait = vi.fn<NonNullable<SongDeps['wait']>>(async () => undefined);
+        const busy = vi.fn(() => false);
+
+        const songs = await loadRecommendedSongs(
+            library({ favoriteTracks: [track('x:fresh')] }),
+            [track('x:seed')],
+            false,
+            {
+                fetchTracks,
+                finish,
+                wait,
+                busy,
+                random: () => 0.5,
+            }
+        );
+
+        expect(songs).toEqual([result]);
+        expect(fetchTracks).toHaveBeenCalledTimes(2);
+        expect(wait).toHaveBeenCalledTimes(1);
+        expect(busy).toHaveBeenCalledTimes(2);
+    });
+
     test('stops and returns empty when a retry gets a 429 ApiError', async () => {
         const fetchTracks = vi.fn<SongDeps['fetchTracks']>(async () => []);
         fetchTracks

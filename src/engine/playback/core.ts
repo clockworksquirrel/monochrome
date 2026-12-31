@@ -498,7 +498,7 @@ export class PlayerCore {
         const current = () => this.sequence === sequence;
         const valid = () => this.sequence === sequence && this.recoveryToken === token;
         try {
-            if (!prepared && gesture && this.preloader.startImmediately(track, startTime, sequence)) return;
+            if (!prepared && gesture && this.preloader.startImmediately(track, startTime, sequence, valid)) return;
             const pending = this.listenRetry?.id === track.id ? this.listenRetry : null;
             const retry = pending?.attempt ?? 0;
             const started = Date.now();
