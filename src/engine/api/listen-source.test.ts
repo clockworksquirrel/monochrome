@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { openAlternate, openListen } from '../downloads/source';
-import { fetchListen, playUrl, requestPlay } from './listen-source';
+import { fetchListen, playUrl, requestPlay, resetPlayThrottle } from './listen-source';
 
 const ID = '158277974031556608';
 
@@ -39,6 +39,7 @@ const serve = (plays: Reply[], streams: Reply[] = []) => {
 
 afterEach(() => {
     vi.restoreAllMocks();
+    resetPlayThrottle();
     vi.useRealTimers();
     localStorage.clear();
 });

@@ -1,4 +1,5 @@
-import { isCurrentSource } from '@/engine/api/source-choice';
+import { playCooldownRemaining } from '@/engine/api/listen-source';
+import { isCurrentSource, isRateLimit } from '@/engine/api/source-choice';
 import { isOfflineUrlRetired } from '@/engine/offline/library';
 import type { Track } from '@/engine/types';
 import type { PlayerCore } from './core';
@@ -94,6 +95,10 @@ export class Preloader {
         const core = this.core;
         const track = core.queue.active[core.queue.index + 1]?.track;
         if (!track || this.get(track.id) || !isPreloadable(track)) return;
+        if (playCooldownRemaining() > 0) {
+            this.pending = true;
+            return;
+        }
         try {
             const stream = await resolveStream(track, core.quality, { signal: abort.signal });
             if (abort.signal.aborted) return;
@@ -102,8 +107,11 @@ export class Preloader {
             const element = core.inactive;
             loadElement(element, stream.url);
             stream.preloader = element;
-        } catch {
-            if (!abort.signal.aborted) this.cache.delete(track.id);
+        } catch (error) {
+            if (!abort.signal.aborted) {
+                this.cache.delete(track.id);
+                if (isRateLimit(error)) this.pending = true;
+            }
         }
     }
 }

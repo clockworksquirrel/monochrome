@@ -4,6 +4,8 @@ import { prepareListen } from './listen';
 import { NoSourceError } from './errors';
 import { requestPlay } from './listen-source';
 import { searchTracks } from './search';
+import { setSetting } from '@/engine/storage/settings';
+import { SETTINGS } from '@/engine/storage/settings-schema';
 
 vi.mock('./search', async (original) => ({
     ...(await original<typeof import('./search')>()),
@@ -108,5 +110,60 @@ describe('prepareListen when a song is missing', () => {
         serve('x:h');
         await prepareListen(song('x:h'), 'LOSSLESS');
         expect(searchTracks).not.toHaveBeenCalled();
+    });
+});
+
+describe('prepareListen with Local AI rematch', () => {
+    const album = { id: '9', title: 'Album', cover: null, releaseDate: null, label: 'Label', copyright: null };
+    const song = (id: string, overrides: Partial<Track> = {}) => track({ id, title: 'Song', album, ...overrides });
+    const serve = (...available: string[]) =>
+        vi
+            .mocked(requestPlay)
+            .mockImplementation((id) =>
+                available.includes(id)
+                    ? Promise.resolve({ listenId: id } as never)
+                    : Promise.reject(new NoSourceError())
+            );
+    const asked = () => vi.mocked(requestPlay).mock.calls.map(([id]) => id);
+
+    test('asks the Local AI candidate right after the original and plays it', async () => {
+        setSetting(SETTINGS.localAiRematch, true);
+        vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('no ollama'));
+        serve('x:lb');
+        vi.mocked(searchTracks).mockResolvedValue([song('x:lb'), song('x:lc')]);
+
+        expect(await prepareListen(song('x:la'), 'LOSSLESS')).toMatchObject({ listenId: 'x:lb' });
+        expect(asked()).toEqual(['x:la', 'x:lb']);
+        expect(searchTracks).toHaveBeenCalledTimes(1);
+    });
+
+    test('falls through to upstream other copies when the Local AI candidate is missing too', async () => {
+        setSetting(SETTINGS.localAiRematch, true);
+        vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('no ollama'));
+        serve('x:mc');
+        vi.mocked(searchTracks).mockResolvedValue([song('x:mb'), song('x:mc')]);
+
+        expect(await prepareListen(song('x:ma'), 'LOSSLESS')).toMatchObject({ listenId: 'x:mc' });
+        expect(asked()).toEqual(['x:ma', 'x:mb', 'x:mc']);
+        expect(searchTracks).toHaveBeenCalledTimes(2);
+    });
+
+    test('does not search when the original fails with 429', async () => {
+        setSetting(SETTINGS.localAiRematch, true);
+        vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('no ollama'));
+        vi.mocked(requestPlay).mockRejectedValueOnce(new NoSourceError('Play failed: 429'));
+
+        await expect(prepareListen(song('x:na'), 'LOSSLESS')).rejects.toThrow('429');
+        expect(searchTracks).not.toHaveBeenCalled();
+    });
+
+    test('keeps the upstream order when the setting is off', async () => {
+        vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('no ollama'));
+        serve('x:ob');
+        vi.mocked(searchTracks).mockResolvedValue([song('x:ob'), song('x:oc')]);
+
+        expect(await prepareListen(song('x:oa'), 'LOSSLESS')).toMatchObject({ listenId: 'x:ob' });
+        expect(asked()).toEqual(['x:oa', 'x:ob']);
+        expect(searchTracks).toHaveBeenCalledTimes(1);
     });
 });

@@ -284,6 +284,7 @@ export const PORTABLE_SETTINGS = {
     radio: flag('radio-enabled', false),
     autoplay: flag('autoplay-enabled', false),
     continuePlayback: flag('continue-playback', true),
+    localAiRematch: flag('local-ai-rematch', false),
     smartRecommendations: flag('smart-recommendations-enabled', true),
 
     downloadQuality: defineSetting({

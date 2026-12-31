@@ -14,13 +14,20 @@ import type { Quality, Track } from '@/engine/types';
 import { i18n } from '@/i18n';
 import { volumeCurve } from '@/lib/volume';
 import { createEmitter } from './emitter';
-import { isDuplicateUnavailable, MAX_SKIPS_IN_A_ROW, type MidPlayRecovery } from './failover';
+import {
+    decideBusyRetry,
+    isDuplicateUnavailable,
+    MAX_SKIPS_IN_A_ROW,
+    type BusyRetry,
+    type MidPlayRecovery,
+} from './failover';
 import { setMediaMetadata, setMediaPlaybackState, setMediaPosition } from './media-session';
 import { nativeOutput } from './native';
 import { loadPosition, saveQueue } from './persistence';
 import { Preloader } from './preload';
 import { QueueModel, REPEAT } from './queue-model';
 import { RecentlyPlayed } from './recommendations';
+import { findRematch, shouldRematch } from './rematch';
 import { SilenceTracker } from './silence';
 import { SleepTimer } from './sleep-timer';
 import { loadElement, refreshSession, resetElement, resolveStream, waitForCanPlay, type StreamInfo } from './stream';
@@ -356,10 +363,52 @@ export class PlayerCore {
         reportPlay(stream.rid, { ok: true, ms: Date.now() - started, lossless: stream.quality === 'LOSSLESS' });
     }
 
+    rematchTried = new Set<string>();
+    busyRetry: BusyRetry | null = null;
+
     reportUnavailable(track: Track | null, cause?: unknown, session: SessionProblem | null = null): boolean {
         if (!track) return false;
         if (this.midPlayRecovery?.id === track.id && this.hooks.recover()) return true;
         const now = Date.now();
+        if (session === null && isRateLimit(cause)) {
+            const decision = decideBusyRetry(this.busyRetry, track.id, now);
+            this.busyRetry = decision.state;
+            if (decision.retry) {
+                this.error = i18n.t('engine.playback.serverBusy');
+                this.notify();
+                const sequence = this.sequence;
+                setTimeout(() => {
+                    if (this.track?.id === track.id && this.sequence === sequence) {
+                        void this.playFromQueue(this.startPosition);
+                    }
+                }, decision.delayMs);
+                return true;
+            }
+            this.lastUnavailable = { id: track.id, at: now };
+            this.error = i18n.t('engine.playback.serverBusyGiveUp');
+            this.notify();
+            this.events.emit('unavailable', track, this.error, cause);
+            return false;
+        }
+        if (shouldRematch(cause, session, getSetting(SETTINGS.localAiRematch), this.rematchTried, track.id)) {
+            if (this.rematchTried.size > 500) this.rematchTried.clear();
+            this.rematchTried.add(track.id);
+            this.error = i18n.t('engine.playback.rematching');
+            this.notify();
+            const sequence = this.sequence;
+            void findRematch(track).then((match) => {
+                if (this.track?.id !== track.id || this.sequence !== sequence) return;
+                if (!match || !this.queue.replaceCurrent(match)) {
+                    const retrying = this.reportUnavailable(track, cause, session);
+                    if (!retrying && !this.active.error && !isRefusal(cause)) this.skipUnavailable(track);
+                    return;
+                }
+                this.rematchTried.add(match.id);
+                this.persistQueue();
+                void this.playFromQueue(this.startPosition);
+            });
+            return true;
+        }
         if (isDuplicateUnavailable(this.lastUnavailable, track.id, now)) return false;
         this.lastUnavailable = { id: track.id, at: now };
         this.error =

@@ -93,6 +93,13 @@ export const audioTab: SettingsTab = {
                 },
                 {
                     kind: 'toggle',
+                    setting: 'localAiRematch',
+                    label: 'settings.audio.localAiRematch.label',
+                    description: 'settings.audio.localAiRematch.description',
+                    keywords: 'settings.audio.localAiRematch.keywords',
+                },
+                {
+                    kind: 'toggle',
                     setting: 'crossfade',
                     exclusiveLock: true,
                     label: 'settings.audio.crossfade.label',

@@ -1,0 +1,292 @@
+import { afterEach, describe, expect, test, vi } from 'vitest';
+import type { Track } from '@/engine/types';
+import { NoSourceError } from '@/engine/api/errors';
+import {
+    cosine,
+    describeTrack,
+    findRematch,
+    LOCAL_AI_MODEL,
+    LOCAL_AI_TIMEOUT_MS,
+    LOCAL_AI_URL,
+    localSimilarity,
+    pickRematch,
+    REMATCH_SEARCH_LIMIT,
+    shouldRematch,
+} from './rematch';
+
+const track = (id: string, overrides: Partial<Track> = {}): Track => ({
+    kind: 'track',
+    id,
+    title: `Track ${id}`,
+    version: null,
+    duration: 120,
+    explicit: false,
+    isrc: null,
+    artist: { id: 'a', name: 'Artist' },
+    artists: [{ id: 'a', name: 'Artist' }],
+    album: { id: 'al', title: 'Album', cover: null, releaseDate: null, label: null, copyright: null },
+    trackNumber: 1,
+    discNumber: 1,
+    unavailable: false,
+    audioQuality: 'LOSSLESS',
+    recordingId: null,
+    copyrights: [],
+    source: { type: 'catalog' },
+    ...overrides,
+});
+
+const artist = (id: string, name: string) => ({ id, name });
+
+const make = (id: string, overrides: Partial<Track> = {}): Track =>
+    track(id, {
+        title: 'Song A',
+        artist: artist('artist-a', 'Artist A'),
+        artists: [artist('artist-a', 'Artist A')],
+        duration: 180,
+        ...overrides,
+    });
+
+const response = (data: unknown, ok = true): Response => ({ ok, json: async () => data }) as unknown as Response;
+
+afterEach(() => {
+    vi.unstubAllGlobals();
+});
+
+describe('describeTrack', () => {
+    test('includes version when present', () => {
+        expect(describeTrack(track('t', { title: 'Song', version: 'Live', artist: artist('a', 'Artist') }))).toBe(
+            'Song (Live) - Artist'
+        );
+    });
+
+    test('omits version when absent', () => {
+        expect(describeTrack(track('t', { title: 'Song', version: null, artist: artist('a', 'Artist') }))).toBe(
+            'Song - Artist'
+        );
+    });
+});
+
+describe('cosine', () => {
+    test('returns 1 for identical vectors and -1 for opposite vectors', () => {
+        expect(cosine([1, 0], [1, 0])).toBe(1);
+        expect(cosine([1, 0], [-1, 0])).toBe(-1);
+    });
+
+    test('returns 0 for orthogonal, mismatched-length, or zero vectors', () => {
+        expect(cosine([1, 0], [0, 1])).toBe(0);
+        expect(cosine([1, 0], [1, 0, 0])).toBe(0);
+        expect(cosine([0, 0], [1, 0])).toBe(0);
+        expect(cosine([], [])).toBe(0);
+    });
+});
+
+describe('pickRematch', () => {
+    test('picks an exact title and artist match over a different song', () => {
+        const target = make('target');
+        const exact = make('c1');
+        const different = make('c2', { title: 'Wrong Song' });
+
+        expect(pickRematch(target, [different, exact])).toBe(exact);
+    });
+
+    test('ignores candidates with the same id or unavailable candidates', () => {
+        const target = make('target');
+        const sameId = make('target');
+        const unavailable = make('u1', { unavailable: true });
+        const valid = make('c1');
+
+        expect(pickRematch(target, [sameId, unavailable, valid])).toBe(valid);
+        expect(pickRematch(target, [sameId, unavailable])).toBeNull();
+    });
+
+    test('rejects candidates below the threshold', () => {
+        const target = make('target');
+        const differentArtist = make('c1', {
+            artist: artist('artist-b', 'Artist B'),
+            artists: [artist('artist-b', 'Artist B')],
+        });
+        const wrongTitle = make('c2', { title: 'Wrong Song' });
+
+        expect(pickRematch(target, [differentArtist])).toBeNull();
+        expect(pickRematch(target, [wrongTitle])).toBeNull();
+    });
+
+    test('prefers an ISRC match over other candidates', () => {
+        const target = make('target', { isrc: 'US-ABC-123' });
+        const isrcMatch = make('c1', { title: 'Different Song', isrc: 'us-abc-123' });
+        const exact = make('c2');
+
+        expect(pickRematch(target, [exact, isrcMatch])).toBe(isrcMatch);
+    });
+
+    test('breaks score ties by similarity', () => {
+        const target = make('target');
+        const first = make('c1');
+        const second = make('c2');
+
+        expect(pickRematch(target, [first, second], [0.2, 0.9])).toBe(second);
+        expect(pickRematch(target, [first, second], [0.9, 0.2])).toBe(first);
+    });
+
+    test('keeps original order for score ties when similarity is null', () => {
+        const target = make('target');
+        const first = make('c1');
+        const second = make('c2');
+
+        expect(pickRematch(target, [first, second], null)).toBe(first);
+    });
+});
+
+describe('localSimilarity', () => {
+    test('posts the local embedding request and returns cosine scores', async () => {
+        const fetchMock = vi.fn().mockResolvedValue(
+            response({
+                embeddings: [
+                    [1, 0],
+                    [1, 0],
+                    [0, 1],
+                ],
+            })
+        );
+        vi.stubGlobal('fetch', fetchMock);
+
+        const scores = await localSimilarity('query', ['first', 'second']);
+
+        expect(scores).toEqual([1, 0]);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        const call = fetchMock.mock.calls[0];
+        expect(call?.[0]).toBe(LOCAL_AI_URL);
+        const init = call?.[1] as RequestInit | undefined;
+        expect(init?.method).toBe('POST');
+        expect(init?.headers).toEqual({ 'Content-Type': 'application/json' });
+        expect(JSON.parse(String(init?.body))).toEqual({
+            model: LOCAL_AI_MODEL,
+            input: ['query', 'first', 'second'],
+        });
+    });
+
+    test('returns null for a non-ok response', async () => {
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({ embeddings: [] }, false)));
+
+        await expect(localSimilarity('query', ['first'])).resolves.toBeNull();
+    });
+
+    test('returns null for a wrong response shape', async () => {
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({ embeddings: [[1, 0]] })));
+
+        await expect(localSimilarity('query', ['first'])).resolves.toBeNull();
+    });
+
+    test('returns null when fetch rejects', async () => {
+        vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('network down')));
+
+        await expect(localSimilarity('query', ['first'])).resolves.toBeNull();
+    });
+
+    test('returns null on timeout', async () => {
+        vi.useFakeTimers();
+        try {
+            const fetchMock = vi.fn(
+                (_url: string, init?: RequestInit) =>
+                    new Promise<Response>((_, reject) => {
+                        init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+                    })
+            );
+            vi.stubGlobal('fetch', fetchMock);
+
+            const pending = localSimilarity('query', ['first']);
+            await vi.advanceTimersByTimeAsync(LOCAL_AI_TIMEOUT_MS);
+            await expect(pending).resolves.toBeNull();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+});
+
+describe('findRematch', () => {
+    test('returns the best match and passes the query and limit', async () => {
+        const target = make('target');
+        const exact = make('c1');
+        const alt = make('c2', { duration: 174 });
+        const search = vi.fn(async (_query: string, _options?: unknown) => [exact, alt]);
+        const similarity = vi.fn(async () => [0.1, 0.9]);
+
+        const result = await findRematch(target, { search, similarity });
+
+        expect(result).toBe(exact);
+        expect(search).toHaveBeenCalledTimes(1);
+        expect(search.mock.calls[0]?.[0]).toBe('Song A Artist A');
+        expect(search.mock.calls[0]?.[1]).toEqual({ limit: REMATCH_SEARCH_LIMIT, signal: undefined });
+        expect(similarity).toHaveBeenCalledTimes(1);
+    });
+
+    test('returns null when search throws', async () => {
+        const search = vi.fn(async () => {
+            throw new Error('search failed');
+        });
+
+        await expect(findRematch(make('target'), { search })).resolves.toBeNull();
+    });
+
+    test('returns null without calling similarity when no candidate is viable', async () => {
+        const target = make('target');
+        const wrong = make('c1', { title: 'Wrong Song' });
+        const search = vi.fn(async () => [wrong]);
+        const similarity = vi.fn(async () => [1]);
+
+        await expect(findRematch(target, { search, similarity })).resolves.toBeNull();
+        expect(similarity).not.toHaveBeenCalled();
+    });
+
+    test('does not call similarity for a single viable candidate', async () => {
+        const target = make('target');
+        const exact = make('c1');
+        const wrong = make('c2', { title: 'Wrong Song' });
+        const search = vi.fn(async () => [exact, wrong]);
+        const similarity = vi.fn(async () => [1]);
+
+        await expect(findRematch(target, { search, similarity })).resolves.toBe(exact);
+        expect(similarity).not.toHaveBeenCalled();
+    });
+
+    test('still returns the score winner when similarity rejects', async () => {
+        const target = make('target');
+        const exact = make('c1');
+        const alt = make('c2', { duration: 174 });
+        const search = vi.fn(async () => [alt, exact]);
+        const similarity = vi.fn(async () => {
+            throw new Error('ollama down');
+        });
+
+        await expect(findRematch(target, { search, similarity })).resolves.toBe(exact);
+        expect(similarity).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('shouldRematch', () => {
+    const trackId = 'track-1';
+
+    test('is true for a new NoSourceError when enabled', () => {
+        expect(shouldRematch(new NoSourceError(), null, true, new Set(), trackId)).toBe(true);
+    });
+
+    test('is false when disabled', () => {
+        expect(shouldRematch(new NoSourceError(), null, false, new Set(), trackId)).toBe(false);
+    });
+
+    test('is false for a non-missing NoSourceError', () => {
+        expect(shouldRematch(new NoSourceError('Play failed: 500'), null, true, new Set(), trackId)).toBe(false);
+    });
+
+    test('is false for a 429 NoSourceError', () => {
+        expect(shouldRematch(new NoSourceError('Play failed: 429'), null, true, new Set(), trackId)).toBe(false);
+    });
+
+    test('is false when the session is rejected', () => {
+        expect(shouldRematch(new NoSourceError(), 'rejected', true, new Set(), trackId)).toBe(false);
+    });
+
+    test('is false when already tried', () => {
+        expect(shouldRematch(new NoSourceError(), null, true, new Set([trackId]), trackId)).toBe(false);
+    });
+});

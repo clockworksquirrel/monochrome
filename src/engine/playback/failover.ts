@@ -5,11 +5,18 @@ export const SESSION_RENEW_INTERVAL_MS = 60_000;
 export const UNAVAILABLE_DEDUPE_MS = 30_000;
 export const STALL_TIMEOUT_MS = 12_000;
 export const MAX_SKIPS_IN_A_ROW = 5;
+export const BUSY_RETRY_WINDOW_MS = 60_000;
 
 export interface MidPlayRecovery {
     id: string;
     count: number;
     pos: number;
+    at: number;
+}
+
+export interface BusyRetry {
+    id: string;
+    count: number;
     at: number;
 }
 
@@ -31,6 +38,19 @@ export const decideMidPlayRecovery = (
     const count = rec.count + 1;
     const next = { id: trackId, count, pos: position >= 1 ? position : rec.pos, at: now };
     return { retry: true, state: next, delayMs: 750 * 2 ** (count - 1) };
+};
+
+export const decideBusyRetry = (
+    state: BusyRetry | null,
+    trackId: string,
+    now: number,
+    random: () => number = Math.random
+): { retry: boolean; state: BusyRetry | null; delayMs: number } => {
+    if (state && state.id === trackId && now - state.at <= BUSY_RETRY_WINDOW_MS && state.count >= 1) {
+        return { retry: false, state, delayMs: 0 };
+    }
+    const delayMs = 4000 + Math.round(4000 * random());
+    return { retry: true, state: { id: trackId, count: 1, at: now }, delayMs };
 };
 
 export const nextListenAttempt = (failedAttempt: number | null): number | null => {
