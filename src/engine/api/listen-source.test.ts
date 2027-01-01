@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { openAlternate, openListen } from '../downloads/source';
-import { fetchListen, playUrl, requestPlay, resetPlayThrottle } from './listen-source';
+import { fetchListen, playUrl, reportPlay, requestPlay, resetPlayThrottle } from './listen-source';
+import { resetSpectrimaForTests } from './spectrima';
 
 const ID = '158277974031556608';
 
@@ -50,6 +51,156 @@ describe('playUrl', () => {
             'https://api.jukebox.work/v2/play/x%3Aabc_DEF-123?q=lossless'
         );
         expect(playUrl(ID, 'HIGH', 'r1')).toBe(`https://api.jukebox.work/v2/play/${ID}?q=high&failed=r1`);
+    });
+});
+
+describe('requestPlay on desktop (Spectrima)', () => {
+    type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+
+    const install = (impl: Invoke) => {
+        const invoke = vi.fn(impl);
+        (window as unknown as { __TAURI_INTERNALS__?: { invoke: Invoke } }).__TAURI_INTERNALS__ = { invoke };
+        return invoke;
+    };
+
+    afterEach(() => {
+        delete (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+        resetSpectrimaForTests();
+    });
+
+    test('uses Spectrima lossless reply and skips jukebox play', async () => {
+        const { asked } = serve([]);
+        const invoke = install(async (cmd) => {
+            if (cmd === 'spectrima_request') {
+                return {
+                    status: 200,
+                    body: JSON.stringify({
+                        url: '/api/media/audio/t9',
+                        rid: 'sr1',
+                        quality: 'lossless',
+                        lossless: true,
+                        source: 'Bromine',
+                    }),
+                    retry_after: null,
+                };
+            }
+            if (cmd === 'spectrima_stream_base') return 'http://127.0.0.1:5/key/';
+            return null;
+        });
+        const d = await requestPlay(ID, 'LOSSLESS');
+        expect(d).toMatchObject({
+            url: 'http://127.0.0.1:5/key/spectrima/t9',
+            sourceUrl: 'https://api.spectrima.org/api/media/audio/t9',
+            quality: 'LOSSLESS',
+            rid: 'sr1',
+            source: 'Bromine',
+        });
+        expect(invoke).toHaveBeenCalledWith(
+            'spectrima_request',
+            expect.objectContaining({ method: 'GET', path: expect.stringContaining('/api/v2/play/') })
+        );
+        expect(asked.length).toBe(0);
+    });
+
+    test('retries Spectrima after a 429', async () => {
+        vi.useFakeTimers();
+        serve([]);
+        let playCalls = 0;
+        const invoke = install(async (cmd: string) => {
+            if (cmd === 'spectrima_stream_base') return 'http://127.0.0.1:5/key/';
+            if (cmd === 'spectrima_request') {
+                playCalls++;
+                if (playCalls === 1) return { status: 429, body: '', retry_after: '1' };
+                return {
+                    status: 200,
+                    body: JSON.stringify({ url: '/api/media/audio/t9', rid: 'sr1' }),
+                };
+            }
+            return null;
+        });
+        const promise = requestPlay(ID, 'LOSSLESS');
+        await vi.advanceTimersByTimeAsync(1100);
+        const descriptor = await promise;
+        expect(descriptor.url).toBe('http://127.0.0.1:5/key/spectrima/t9');
+        const getCalls = invoke.mock.calls.filter(
+            (call) => call[0] === 'spectrima_request' && (call[1] as { method?: string })?.method === 'GET',
+        );
+        expect(getCalls).toHaveLength(2);
+    });
+
+    test('falls back to jukebox when Spectrima answers 403', async () => {
+        serve([play(1)]);
+        install(async () => ({ status: 403, body: '{"error":"FORBIDDEN"}', retry_after: null }));
+        const d = await requestPlay(ID, 'LOSSLESS');
+        expect(d.rid).toBe('r1');
+    });
+
+    test('LOW quality never calls invoke', async () => {
+        serve([play(1, { quality: 'low', lossless: false })]);
+        const invoke = install(async () => {
+            throw new Error('should not be called');
+        });
+        await requestPlay(ID, 'LOW');
+        expect(invoke).not.toHaveBeenCalled();
+    });
+
+    test('fetchListen never asks Spectrima for play', async () => {
+        serve([play(1)], [new Response('audio', { status: 200 })]);
+        const invoke = install(async () => ({ status: 200, body: '{}', retry_after: null }));
+        const result = await fetchListen(ID, 'LOSSLESS');
+        expect(result.descriptor.rid).toBe('r1');
+        const playCalls = invoke.mock.calls.filter(
+            (call) => call[0] === 'spectrima_request' && (call[1] as { method?: string } | undefined)?.method === 'GET'
+        );
+        expect(playCalls.length).toBe(0);
+    });
+
+    test('reportPlay after a Spectrima play posts via invoke', async () => {
+        const { reports } = serve([]);
+        const invoke = install(async (cmd) => {
+            if (cmd === 'spectrima_request') {
+                return {
+                    status: 200,
+                    body: JSON.stringify({ url: '/api/media/audio/t9', rid: 'sr1', quality: 'lossless', lossless: true }),
+                    retry_after: null,
+                };
+            }
+            if (cmd === 'spectrima_stream_base') return 'http://127.0.0.1:5/key/';
+            return null;
+        });
+        const d = await requestPlay(ID, 'LOSSLESS');
+        expect(d.rid).toBe('sr1');
+        expect(d.url).toBe('http://127.0.0.1:5/key/spectrima/t9');
+        expect(d.sourceUrl).toBe('https://api.spectrima.org/api/media/audio/t9');
+        reportPlay('sr1', { ok: true, ms: 10, lossless: true });
+        const posts = invoke.mock.calls.filter(
+            (call) => call[0] === 'spectrima_request' && (call[1] as { method?: string } | undefined)?.method === 'POST'
+        );
+        expect(posts.length).toBe(1);
+        expect((posts[0]?.[1] as { path?: string } | undefined)?.path).toBe('/api/v2/report/sr1');
+        expect(reports.length).toBe(0);
+    });
+
+    test('falls back to jukebox when the stream relay is unavailable', async () => {
+        serve([play(1)]);
+        install(async (cmd) => {
+            if (cmd === 'spectrima_request') {
+                return {
+                    status: 200,
+                    body: JSON.stringify({
+                        url: '/api/media/audio/t9',
+                        rid: 'sr1',
+                        quality: 'lossless',
+                        lossless: true,
+                    }),
+                    retry_after: null,
+                };
+            }
+            if (cmd === 'spectrima_stream_base') return null;
+            return null;
+        });
+        const d = await requestPlay(ID, 'LOSSLESS');
+        expect(d.rid).toBe('r1');
     });
 });
 

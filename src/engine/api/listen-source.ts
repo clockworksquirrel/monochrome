@@ -6,6 +6,15 @@ import { NoSourceError } from './errors';
 import { API_ROOT, type RequestOptions } from './http';
 import type { SourceKey } from './source-choice';
 import { clearPlaybackSession, ensurePlaybackSession, withPlaybackSession } from './session';
+import {
+    SPECTRIMA_ROOT,
+    canUseSpectrima,
+    isSpectrimaRid,
+    rememberSpectrimaRid,
+    reportSpectrima,
+    spectrimaPlay,
+    spectrimaStreamUrl,
+} from './spectrima';
 
 const MAX_ATTEMPTS = 3;
 const RATE_LIMIT_WAITS = 6;
@@ -34,6 +43,7 @@ export interface ListenOptions extends RequestOptions {
     attempt?: number;
     failed?: string | null;
     only?: SourceKey | null;
+    spectrima?: boolean;
 }
 
 export const playUrl = (
@@ -134,8 +144,50 @@ const servedQuality = (reply: PlayReply, requested: Quality): Quality => {
 export const requestPlay = async (
     id: string,
     quality: Quality,
-    { attempt = 0, failed = null, only = null, signal }: ListenOptions = {}
+    { attempt = 0, failed = null, only = null, signal, spectrima = true }: ListenOptions = {}
 ): Promise<ListenDescriptor> => {
+    const requested = qualityParam(quality);
+    if (spectrima && requested !== 'low' && canUseSpectrima()) {
+        const onlyArg = only ?? getSetting(SETTINGS.sourceLock) ?? null;
+        let reply: Awaited<ReturnType<typeof spectrimaPlay>> = null;
+        for (let attemptIndex = 0; attemptIndex < 4; attemptIndex++) {
+            reply = await spectrimaPlay(id, requested, failed, onlyArg);
+            if (signal?.aborted) throw abortReason(signal);
+            if (!reply || reply.status !== 429) break;
+            if (attemptIndex === 3) break;
+            const rawRetry = Number(reply.retryAfter);
+            const retrySeconds = Number.isFinite(rawRetry) && rawRetry > 0 ? Math.min(rawRetry, 5) : 1;
+            await delay(retrySeconds * 1000, signal);
+            if (signal?.aborted) throw abortReason(signal);
+        }
+        if (reply && reply.status === 200) {
+            try {
+                const parsed = JSON.parse(reply.body) as PlayReply;
+                if (typeof parsed.url === 'string' && parsed.url) {
+                    const url = new URL(parsed.url, SPECTRIMA_ROOT).href;
+                    const relay = await spectrimaStreamUrl(url);
+                    if (relay) {
+                        const rid = typeof parsed.rid === 'string' ? parsed.rid : null;
+                        if (rid) rememberSpectrimaRid(rid);
+                        return {
+                            url: relay,
+                            sourceUrl: url,
+                            listenId: id,
+                            attempt,
+                            rid,
+                            source: typeof parsed.source === 'string' ? parsed.source : null,
+                            only,
+                            qualityRequested: quality,
+                            quality: servedQuality(parsed, quality),
+                            playbackType: 'direct',
+                        };
+                    }
+                }
+            } catch {
+                // fall through to jukebox
+            }
+        }
+    }
     await ensurePlaybackSession();
     const sourceUrl = playUrl(id, quality, failed, only);
     let waits = 0;
@@ -200,11 +252,16 @@ export const reportPlay = (
     outcome: { ok: boolean; ms?: number; lossless?: boolean }
 ): void => {
     if (!rid) return;
+    const body = JSON.stringify({ ok: outcome.ok, ms: Math.round(outcome.ms ?? 0), lossless: !!outcome.lossless });
+    if (isSpectrimaRid(rid)) {
+        reportSpectrima(rid, body);
+        return;
+    }
     try {
         void fetch(`${REPORT_ROOT}/${encodeURIComponent(rid)}`, {
             method: 'POST',
             headers: { 'Content-Type': 'text/plain' },
-            body: JSON.stringify({ ok: outcome.ok, ms: Math.round(outcome.ms ?? 0), lossless: !!outcome.lossless }),
+            body,
             keepalive: true,
         }).catch(() => undefined);
     } catch {
@@ -258,6 +315,7 @@ export const fetchListen = async (
             attempt,
             failed: previous,
             only,
+            spectrima: false,
             ...(signal ? { signal } : {}),
         });
         const started = Date.now();
@@ -290,6 +348,7 @@ export const fetchAlternate = async (
         attempt: descriptor.attempt,
         failed: descriptor.rid ?? null,
         only: descriptor.only,
+        spectrima: false,
         ...(signal ? { signal } : {}),
     });
     if (descriptor.quality === 'LOSSLESS' && alternate.quality !== 'LOSSLESS') return null;
