@@ -157,7 +157,7 @@ export const requestPlay = async (
         }
         if (response.ok) {
             const reply = (await response.json()) as PlayReply;
-            const url = typeof reply.url === 'string' ? reply.url : '';
+            const url = typeof reply.url === 'string' && reply.url ? new URL(reply.url, API_ROOT).toString() : '';
             if (!url) throw new NoSourceError();
             return {
                 url,

@@ -66,6 +66,11 @@ describe('requestPlay', () => {
         });
     });
 
+    test('resolves a link that is relative to the service', async () => {
+        serve([play(1, { url: '/a/t1' })]);
+        expect((await requestPlay(ID, 'HIGH')).url).toBe('https://api.jukebox.work/a/t1');
+    });
+
     test('stops at a 404', async () => {
         const { asked } = serve([Response.json({ error: 'NOT_AVAILABLE' }, { status: 404 })]);
         await expect(requestPlay(ID, 'LOSSLESS')).rejects.toMatchObject({ code: 'NO_SOURCE' });
